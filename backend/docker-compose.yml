@@ -1,0 +1,38 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: crm-zgody-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: crm_user
+      POSTGRES_PASSWORD: crm_password_change_me
+      POSTGRES_DB: crm_zgody
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  backend:
+    build: .
+    container_name: crm-zgody-backend
+    restart: unless-stopped
+    depends_on:
+      - postgres
+    environment:
+      PORT: 4000
+      NODE_ENV: production
+      DATABASE_URL: postgresql://crm_user:crm_password_change_me@postgres:5432/crm_zgody?schema=public
+      DIRECT_URL: postgresql://crm_user:crm_password_change_me@postgres:5432/crm_zgody?schema=public
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-change-this-in-production-32-chars}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-change-this-refresh-in-production-32}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+      ADMIN_INIT_PASSWORD: ${ADMIN_INIT_PASSWORD:-DemoAdmin!2026}
+      UPLOAD_DIR: /app/uploads
+    ports:
+      - "4000:4000"
+    volumes:
+      - uploads:/app/uploads
+
+volumes:
+  pgdata:
+  uploads:

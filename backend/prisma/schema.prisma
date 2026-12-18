@@ -1,0 +1,210 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+model User {
+  id              String         @id @default(cuid())
+  name            String
+  email           String         @unique
+  passwordHash    String
+  role               String         @default("TEREN") // PMO | ASYSTENT | TEREN | PROJEKTANT | IT
+  status             String         @default("PENDING") // PENDING | ACTIVE | REJECTED | SUSPENDED
+  isProtected        Boolean        @default(false)
+  isForeignDomain    Boolean        @default(false)
+  twoFactorEnabled   Boolean        @default(false)
+  twoFactorSecret    String?
+  lastLoginAt        DateTime?
+  mustChangePassword Boolean        @default(false)
+  createdAt          DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  refreshTokens   RefreshToken[]
+  notes           PlotNote[]
+  attachments     Attachment[]
+  trips           Trip[]
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([tokenHash])
+}
+
+model Project {
+  id        String   @id @default(cuid())
+  name      String
+  precinct  String
+  investor  String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  plots     Plot[]
+  trips     Trip[]
+}
+
+model Plot {
+  id                    String           @id @default(cuid())
+  projectId             String
+  number                String
+  teryt                 String           @default("")
+  importance            String           @default("P1") // P1 | P3
+  priority              String           @default("NORMAL") // LOW | NORMAL | HIGH
+  status                String           @default("W trakcie")
+  isBlocked             Boolean          @default(false)
+  manualTripsAdjustment Int              @default(0)
+  statusChangedAt       DateTime         @default(now())
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  project               Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  owners                PlotOwner[]
+  notes                 PlotNote[]
+  shipments             PostalShipment[]
+  designerTasks         DesignerTask[]
+  attachments           Attachment[]
+
+  @@index([projectId])
+  @@index([status])
+}
+
+model PlotOwner {
+  id        String   @id @default(cuid())
+  plotId    String
+  name      String
+  phone     String   @default("")
+  share     String   @default("1/1")
+  status    String   @default("W trakcie")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  plot      Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+
+  @@index([plotId])
+}
+
+model PlotNote {
+  id         String   @id @default(cuid())
+  plotId     String
+  authorId   String?
+  authorName String
+  authorRole String
+  type       String   @default("WIZYTA") // WIZYTA | PMO | ASYSTENT | PROJEKTANT
+  content    String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  plot       Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  author     User?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([plotId])
+}
+
+model PostalShipment {
+  id        String    @id @default(cuid())
+  plotId    String
+  status    String    @default("WYSLANO") // WYSLANO | AWIZOWANO | ODEBRANO | ZWROT
+  sentDate1 DateTime  @default(now())
+  sentDate2 DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  plot      Plot      @relation(fields: [plotId], references: [id], onDelete: Cascade)
+
+  @@index([plotId])
+}
+
+model DesignerTask {
+  id             String    @id @default(cuid())
+  plotId         String
+  question       String
+  resolution     String?
+  status         String    @default("OPEN") // OPEN | RESOLVED
+  createdById    String?
+  createdByName  String
+  resolvedById   String?
+  resolvedByName String?
+  createdAt      DateTime  @default(now())
+  resolvedAt     DateTime?
+
+  plot           Plot      @relation(fields: [plotId], references: [id], onDelete: Cascade)
+
+  @@index([plotId])
+}
+
+model Attachment {
+  id           String   @id @default(cuid())
+  plotId       String
+  name         String
+  mimeType     String
+  filePath     String
+  sizeBytes    Int      @default(0)
+  uploadedById String?
+  createdAt    DateTime @default(now())
+
+  plot         Plot     @relation(fields: [plotId], references: [id], onDelete: Cascade)
+  uploadedBy   User?    @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([plotId])
+}
+
+model Trip {
+  id          String   @id @default(cuid())
+  projectId   String
+  locality    String
+  dateFrom    DateTime
+  dateTo      DateTime
+  plotIds     String   @default("[]") // JSON array of plot IDs
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy   User?    @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+}
+
+model AppSettings {
+  id                   String   @id @default("default")
+  appName              String   @default("CRM-Zgody")
+  appDescription       String   @default("System zarządzania działkami w terenie i pozyskiwania zgód")
+  logoUrl              String   @default("")
+  roleLabelsJson       String   @default("{\"PMO\":\"Specjalista ds. PMO\",\"ASYSTENT\":\"Asystent\",\"TEREN\":\"Pracownik Terenowy\",\"PROJEKTANT\":\"Projektant\",\"IT\":\"Admin IT\"}")
+  slaMailDays          Int      @default(14)
+  slaDesignerDays      Int      @default(7)
+  slaFieldDays         Int      @default(7)
+  companyName          String   @default("Przykładowa Firma Sp. z o.o.")
+  defaultInvestor      String   @default("OPL")
+  allowedDomain        String   @default("")
+  defaultWeatherCity   String   @default("Lwówek Śląski")
+  csvSeparator         String   @default(";")
+  tableDensity         String   @default("compact")
+  showColumnTeryt      Boolean  @default(true)
+  showColumnImportance Boolean  @default(true)
+  showColumnTrips      Boolean  @default(true)
+  updatedAt            DateTime @updatedAt
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorName String
+  actorRole String
+  action    String
+  details   String
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+}
