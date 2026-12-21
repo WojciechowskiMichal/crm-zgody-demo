@@ -2,6 +2,7 @@ import {
   AppSettings,
   Attachment,
   AuditLogEntry,
+  DesignerOption,
   DesignerTask,
   EmailNotificationResult,
   HistoryEntry,
@@ -16,11 +17,11 @@ import {
   Project,
   PublicBranding,
   Role,
+  TrashedPlot,
   Trip,
   UserAccount,
 } from '../types/crm';
 
-const ACCESS_TOKEN_KEY = 'crm_zgody_access_token';
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 
 export function resolveApiUrl(path: string): string {
@@ -38,10 +39,7 @@ export function resolveApiUrl(path: string): string {
   return path;
 }
 
-let memoryAccessToken: string | null =
-  typeof sessionStorage !== 'undefined'
-    ? sessionStorage.getItem(ACCESS_TOKEN_KEY)
-    : null;
+let memoryAccessToken: string | null = null;
 
 export function getAccessToken(): string | null {
   return memoryAccessToken;
@@ -49,17 +47,25 @@ export function getAccessToken(): string | null {
 
 export function setTokens(accessToken: string | null, _refreshToken?: string | null) {
   memoryAccessToken = accessToken;
-  if (typeof sessionStorage !== 'undefined') {
-    if (accessToken) {
-      sessionStorage.setItem(ACCESS_TOKEN_KEY, accessToken);
-    } else {
-      sessionStorage.removeItem(ACCESS_TOKEN_KEY);
-    }
-  }
 }
 
 export function clearTokens() {
   setTokens(null);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem('crm_zgody_offline_queue');
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('crm_zgody_offline_plots_')) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // ignore storage errors
+    }
+  }
 }
 
 export class ApiError extends Error {
@@ -71,6 +77,10 @@ export class ApiError extends Error {
 }
 
 let refreshPromise: Promise<string | null> | null = null;
+
+export async function restoreSession(): Promise<string | null> {
+  return refreshAccessToken();
+}
 
 async function refreshAccessToken(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
@@ -349,10 +359,15 @@ export const api = {
           ? `/api/plots?projectId=${encodeURIComponent(projectId)}`
           : '/api/plots'
       ),
+    listDesigners: () =>
+      apiRequest<{ designers: DesignerOption[] }>('/api/plots/designers'),
     create: (data: {
       projectId: string;
       number: string;
       teryt?: string;
+      locality?: string;
+      address?: string;
+      assignedDesignerId?: string | null;
       importance?: 'P1' | 'P3';
       priority?: PlotPriority;
       status?: PlotStatus;
@@ -373,6 +388,9 @@ export const api = {
       data: Partial<{
         number: string;
         teryt: string;
+        locality: string;
+        address: string;
+        assignedDesignerId: string | null;
         importance: 'P1' | 'P3';
         priority: PlotPriority;
         status: PlotStatus;
@@ -388,19 +406,50 @@ export const api = {
       apiRequest<{ message: string }>(`/api/plots/${id}`, {
         method: 'DELETE',
       }),
+    delete: (id: string) =>
+      apiRequest<{ message: string }>(`/api/plots/${id}`, {
+        method: 'DELETE',
+      }),
     bulk: (data: {
       projectId: string;
       plotIds: string[];
       status?: PlotStatus;
       isBlocked?: boolean;
+      assignedDesignerId?: string | null;
     }) =>
       apiRequest<{ updatedCount: number }>('/api/plots/bulk', {
         method: 'POST',
         body: JSON.stringify(data),
       }),
+    bulkDelete: (data: { projectId: string; plotIds: string[] }) =>
+      apiRequest<{ deletedCount: number }>('/api/plots/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    trash: (projectId?: string) =>
+      apiRequest<{ plots: TrashedPlot[] }>(
+        projectId
+          ? `/api/plots/trash?projectId=${encodeURIComponent(projectId)}`
+          : '/api/plots/trash'
+      ),
+    restore: (id: string) =>
+      apiRequest<{ plot: Plot }>(`/api/plots/${id}/restore`, {
+        method: 'POST',
+        body: '{}',
+      }),
+    permanentDelete: (id: string) =>
+      apiRequest<{ message: string }>(`/api/plots/${id}/permanent`, {
+        method: 'DELETE',
+      }),
     addOwner: (
       plotId: string,
-      data: { name: string; phone?: string; share?: string; status?: PlotStatus }
+      data: {
+        name: string;
+        phone?: string;
+        address?: string;
+        share?: string;
+        status?: PlotStatus;
+      }
     ) =>
       apiRequest<{ owner: Owner }>(`/api/plots/${plotId}/owners`, {
         method: 'POST',
@@ -409,7 +458,13 @@ export const api = {
     updateOwner: (
       plotId: string,
       ownerId: string,
-      data: Partial<{ name: string; phone: string; share: string; status: PlotStatus }>
+      data: Partial<{
+        name: string;
+        phone: string;
+        address: string;
+        share: string;
+        status: PlotStatus;
+      }>
     ) =>
       apiRequest<{ owner: Owner }>(`/api/plots/${plotId}/owners/${ownerId}`, {
         method: 'PATCH',
@@ -464,10 +519,16 @@ export const api = {
           method: 'DELETE',
         }
       ),
-    addDesignerTask: (plotId: string, question: string) =>
+    addDesignerTask: (
+      plotId: string,
+      question: string,
+      assignedToId?: string | null
+    ) =>
       apiRequest<{ task: DesignerTask }>(`/api/plots/${plotId}/designer-tasks`, {
         method: 'POST',
-        body: JSON.stringify({ question }),
+        body: JSON.stringify(
+          assignedToId ? { question, assignedToId } : { question }
+        ),
       }),
     resolveDesignerTask: (plotId: string, taskId: string, resolution: string) =>
       apiRequest<{ task: DesignerTask }>(
@@ -475,6 +536,13 @@ export const api = {
         {
           method: 'PATCH',
           body: JSON.stringify({ resolution }),
+        }
+      ),
+    removeDesignerTask: (plotId: string, taskId: string) =>
+      apiRequest<{ message: string }>(
+        `/api/plots/${plotId}/designer-tasks/${taskId}`,
+        {
+          method: 'DELETE',
         }
       ),
     uploadAttachment: (plotId: string, file: File) => {

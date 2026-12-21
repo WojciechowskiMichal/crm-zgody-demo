@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Minus,
   Paperclip,
+  Pencil,
   Phone,
   Plus,
   Printer,
@@ -23,10 +24,11 @@ import {
   X,
 } from 'lucide-react';
 import {
-  DEFAULT_ROLE_LABELS,
+  DesignerOption,
   HistoryType,
   MailStatus,
   Plot,
+  PlotPriority,
   PlotStatus,
   Project,
   Role,
@@ -37,11 +39,11 @@ import {
   ALL_PLOT_STATUSES,
   formatShortDate,
   getGeoportalUrl,
-  getGoogleMapsUrl,
   getPlotConsentStats,
   getPlotSlaAlerts,
   getPlotTripsCount,
   MAIL_STATUS_LABELS,
+  openPlotInGoogleMaps,
   sanitizePhoneForTel,
   SlaThresholds,
 } from '../utils/crmHelpers';
@@ -55,15 +57,40 @@ interface PlotDetailPanelProps {
   plot: Plot;
   project: Project;
   currentUser: UserAccount;
+  designers?: DesignerOption[];
   companyName?: string;
   roleLabels?: RoleLabels;
   slaThresholds?: SlaThresholds;
   onClose: () => void;
   onChangePlotStatus: (plotId: string, status: PlotStatus) => Promise<void>;
+  onUpdatePlot?: (
+    plotId: string,
+    data: {
+      number?: string;
+      teryt?: string;
+      locality?: string;
+      address?: string;
+      importance?: 'P1' | 'P3';
+      priority?: PlotPriority;
+      isBlocked?: boolean;
+    }
+  ) => Promise<void>;
+  onDeletePlot?: (plotId: string) => Promise<void>;
   onAdjustTrips: (plotId: string, delta: number) => Promise<void>;
   onAddOwner: (
     plotId: string,
-    owner: { name: string; phone: string; share: string }
+    owner: { name: string; phone: string; address?: string; share: string }
+  ) => Promise<void>;
+  onUpdateOwner?: (
+    plotId: string,
+    ownerId: string,
+    data: {
+      name?: string;
+      phone?: string;
+      address?: string;
+      share?: string;
+      status?: PlotStatus;
+    }
   ) => Promise<void>;
   onUpdateOwnerStatus: (
     plotId: string,
@@ -84,12 +111,17 @@ interface PlotDetailPanelProps {
     data: { status?: MailStatus; sentDate2?: string | null }
   ) => Promise<void>;
   onDeleteShipment: (plotId: string, shipmentId: string) => Promise<void>;
-  onAddDesignerTask: (plotId: string, question: string) => Promise<void>;
+  onAddDesignerTask: (
+    plotId: string,
+    question: string,
+    assignedToId?: string | null
+  ) => Promise<void>;
   onResolveDesignerTask: (
     plotId: string,
     taskId: string,
     resolution: string
   ) => Promise<void>;
+  onDeleteDesignerTask?: (plotId: string, taskId: string) => Promise<void>;
   onUploadAttachment: (plotId: string, file: File) => Promise<void>;
   onDownloadAttachment: (attachmentId: string, filename: string) => Promise<void>;
   onDeleteAttachment: (plotId: string, attachmentId: string) => Promise<void>;
@@ -108,13 +140,17 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
   plot,
   project,
   currentUser,
+  designers = [],
   companyName = 'Przykładowa Firma Sp. z o.o.',
-  roleLabels,
+  roleLabels: _roleLabels,
   slaThresholds,
   onClose,
   onChangePlotStatus,
+  onUpdatePlot,
+  onDeletePlot,
   onAdjustTrips,
   onAddOwner,
+  onUpdateOwner,
   onUpdateOwnerStatus,
   onDeleteOwner,
   onAddNote,
@@ -124,6 +160,7 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
   onDeleteShipment,
   onAddDesignerTask,
   onResolveDesignerTask,
+  onDeleteDesignerTask,
   onUploadAttachment,
   onDownloadAttachment,
   onDeleteAttachment,
@@ -132,22 +169,69 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
   const [tab, setTab] = useState<DetailTab>('owners');
   const [newOwnerName, setNewOwnerName] = useState('');
   const [newOwnerPhone, setNewOwnerPhone] = useState('');
+  const [newOwnerAddress, setNewOwnerAddress] = useState('');
   const [newOwnerShare, setNewOwnerShare] = useState('1/1');
+  const [editingOwnerId, setEditingOwnerId] = useState<string | null>(null);
+  const [editOwnerName, setEditOwnerName] = useState('');
+  const [editOwnerPhone, setEditOwnerPhone] = useState('');
+  const [editOwnerAddress, setEditOwnerAddress] = useState('');
+  const [editOwnerShare, setEditOwnerShare] = useState('1/1');
+  const [isSavingOwner, setIsSavingOwner] = useState(false);
 
   const [noteText, setNoteText] = useState('');
-  const [noteType, setNoteType] = useState<HistoryType>(
+  const defaultNoteType: HistoryType =
     currentUser.role === 'TEREN'
       ? 'WIZYTA'
       : currentUser.role === 'PROJEKTANT'
       ? 'PROJEKTANT'
       : currentUser.role === 'ASYSTENT'
       ? 'ASYSTENT'
-      : 'PMO'
-  );
+      : 'PMO';
 
   const [newQuestion, setNewQuestion] = useState('');
+  const [selectedDesignerId, setSelectedDesignerId] = useState<string>(
+    plot.assignedDesignerId || ''
+  );
   const [resolutions, setResolutions] = useState<Record<string, string>>({});
   const [uploading, setUploading] = useState(false);
+
+  // Edycja i usuwanie działki (PMO / IT)
+  const [editingPlot, setEditingPlot] = useState(false);
+  const [editNumber, setEditNumber] = useState(plot.number);
+  const [editTeryt, setEditTeryt] = useState(plot.teryt || '');
+  const [editLocality, setEditLocality] = useState(plot.locality || '');
+  const [editAddress, setEditAddress] = useState(plot.address || '');
+  const [editImportance, setEditImportance] = useState<'P1' | 'P3'>(
+    plot.importance
+  );
+  const [editPriority, setEditPriority] = useState<PlotPriority>(plot.priority);
+  const [editBlocked, setEditBlocked] = useState(plot.isBlocked);
+  const [savingPlotEdit, setSavingPlotEdit] = useState(false);
+  const [confirmDeletePlot, setConfirmDeletePlot] = useState(false);
+  const [deletingPlot, setDeletingPlot] = useState(false);
+
+  useEffect(() => {
+    setEditingPlot(false);
+    setConfirmDeletePlot(false);
+    setEditNumber(plot.number);
+    setEditTeryt(plot.teryt || '');
+    setEditLocality(plot.locality || '');
+    setEditAddress(plot.address || '');
+    setSelectedDesignerId(plot.assignedDesignerId || '');
+    setEditImportance(plot.importance);
+    setEditPriority(plot.priority);
+    setEditBlocked(plot.isBlocked);
+  }, [
+    plot.id,
+    plot.number,
+    plot.teryt,
+    plot.locality,
+    plot.address,
+    plot.assignedDesignerId,
+    plot.importance,
+    plot.priority,
+    plot.isBlocked,
+  ]);
 
   // Szablony SMS / E-mail
   const [templates] = useState<MessageTemplate[]>(() => loadMessageTemplates());
@@ -169,6 +253,10 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
   useEffect(() => {
     setSelectedOwnerId(plot.owners[0]?.id || '');
   }, [plot.id, plot.owners]);
+
+  useEffect(() => {
+    setEditingOwnerId(null);
+  }, [plot.id]);
 
   useEffect(() => {
     if (!activeTemplate) return;
@@ -196,13 +284,11 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
     companyName,
   ]);
 
-  const labels: RoleLabels = {
-    ...DEFAULT_ROLE_LABELS,
-    ...(roleLabels || {}),
-  };
   const stats = getPlotConsentStats(plot);
   const alerts = getPlotSlaAlerts(plot, slaThresholds);
   const tripsCount = getPlotTripsCount(plot);
+  const canEditAndDeletePlot =
+    currentUser.role === 'PMO' || currentUser.role === 'IT';
   const canEditOwnerStatus = currentUser.role !== 'PROJEKTANT';
   const canManageOwners =
     currentUser.role === 'PMO' ||
@@ -233,18 +319,44 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
     await onAddOwner(plot.id, {
       name: newOwnerName.trim(),
       phone: newOwnerPhone.trim(),
+      address: newOwnerAddress.trim(),
       share: newOwnerShare.trim() || '1/1',
     });
     setNewOwnerName('');
     setNewOwnerPhone('');
+    setNewOwnerAddress('');
     setNewOwnerShare('1/1');
+  };
+
+  const startEditOwner = (owner: Plot['owners'][number]) => {
+    setEditingOwnerId(owner.id);
+    setEditOwnerName(owner.name);
+    setEditOwnerPhone(owner.phone || '');
+    setEditOwnerAddress(owner.address || '');
+    setEditOwnerShare(owner.share || '1/1');
+  };
+
+  const handleSaveOwnerEdit = async (e: React.FormEvent, ownerId: string) => {
+    e.preventDefault();
+    if (!onUpdateOwner || !editOwnerName.trim()) return;
+    setIsSavingOwner(true);
+    try {
+      await onUpdateOwner(plot.id, ownerId, {
+        name: editOwnerName.trim(),
+        phone: editOwnerPhone.trim(),
+        address: editOwnerAddress.trim(),
+        share: editOwnerShare.trim() || '1/1',
+      });
+      setEditingOwnerId(null);
+    } finally {
+      setIsSavingOwner(false);
+    }
   };
 
   const handleNoteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!noteText.trim()) return;
-    const effectiveType = currentUser.role === 'TEREN' ? 'WIZYTA' : noteType;
-    await onAddNote(plot.id, effectiveType, noteText.trim());
+    await onAddNote(plot.id, defaultNoteType, noteText.trim());
     setNoteText('');
   };
 
@@ -284,6 +396,26 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
             <span className="font-mono">{plot.teryt || '—'}</span>{' '}
             <span className="text-slate-500 mx-1">•</span> {project.investor}
           </p>
+          {(plot.locality || plot.address || plot.assignedDesignerName) && (
+            <p className="text-[11px] text-indigo-200/90 mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              {(plot.locality || plot.address) && (
+                <span>
+                  Adres:{' '}
+                  <strong className="text-white">
+                    {[plot.locality, plot.address].filter(Boolean).join(', ')}
+                  </strong>
+                </span>
+              )}
+              {plot.assignedDesignerName && (
+                <span>
+                  • Projektant:{' '}
+                  <strong className="text-purple-200">
+                    {plot.assignedDesignerName}
+                  </strong>
+                </span>
+              )}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -296,15 +428,15 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
             <Compass className="w-3.5 h-3.5" />
             Geoportal
           </a>
-          <a
-            href={getGoogleMapsUrl(plot, project)}
-            target="_blank"
-            rel="noopener noreferrer"
+          <button
+            type="button"
+            onClick={() => openPlotInGoogleMaps(plot, project)}
             className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 transition"
+            title="Otwórz lokalizację działki w Google Maps (na podstawie TERYT lub adresu)"
           >
             <MapPin className="w-3.5 h-3.5 text-emerald-300" />
             Mapa
-          </a>
+          </button>
           <button
             type="button"
             onClick={() => onOpenStatement(plot)}
@@ -313,6 +445,34 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
             <Printer className="w-3.5 h-3.5" />
             Drukuj Oświadczenie A4
           </button>
+          {canEditAndDeletePlot && onUpdatePlot && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingPlot((v) => !v);
+                setConfirmDeletePlot(false);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 transition"
+              title="Edytuj dane działki"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              Edytuj działkę
+            </button>
+          )}
+          {canEditAndDeletePlot && onDeletePlot && (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmDeletePlot((v) => !v);
+                setEditingPlot(false);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/30 text-rose-200 text-xs font-semibold flex items-center gap-1.5 transition"
+              title="Usuń działkę"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Usuń działkę
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -323,6 +483,182 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Formularz edycji działki (PMO / IT) */}
+      {canEditAndDeletePlot && editingPlot && onUpdatePlot && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!editNumber.trim()) return;
+            setSavingPlotEdit(true);
+            try {
+              await onUpdatePlot(plot.id, {
+                number: editNumber.trim(),
+                teryt: editTeryt.trim(),
+                locality: editLocality.trim(),
+                address: editAddress.trim(),
+                importance: editImportance,
+                priority: editPriority,
+                isBlocked: editBlocked,
+              });
+              setEditingPlot(false);
+            } finally {
+              setSavingPlotEdit(false);
+            }
+          }}
+          className="px-6 py-4 bg-indigo-50/70 border-b border-indigo-200 space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-indigo-900">
+              Edycja parametrów działki
+            </h3>
+            <button
+              type="button"
+              onClick={() => setEditingPlot(false)}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-800"
+            >
+              Anuluj
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <div className="sm:col-span-4 min-w-0">
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Numer działki
+              </label>
+              <input
+                type="text"
+                required
+                value={editNumber}
+                onChange={(e) => setEditNumber(e.target.value)}
+                className="w-full min-w-0 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+              />
+            </div>
+            <div className="sm:col-span-8 min-w-0">
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Kod TERYT
+              </label>
+              <input
+                type="text"
+                value={editTeryt}
+                onChange={(e) => setEditTeryt(e.target.value)}
+                placeholder="np. 021202_5.0001.123"
+                className="w-full min-w-0 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-mono"
+              />
+            </div>
+            <div className="sm:col-span-6 min-w-0">
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Miejscowość (opcjonalnie)
+              </label>
+              <input
+                type="text"
+                value={editLocality}
+                onChange={(e) => setEditLocality(e.target.value)}
+                placeholder="np. Krzyżanowice"
+                className="w-full min-w-0 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+              />
+            </div>
+            <div className="sm:col-span-6 min-w-0">
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Adres (opcjonalnie)
+              </label>
+              <input
+                type="text"
+                value={editAddress}
+                onChange={(e) => setEditAddress(e.target.value)}
+                placeholder="np. ul. Polna 12"
+                className="w-full min-w-0 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+              />
+            </div>
+            <div className="sm:col-span-3 min-w-0">
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Ważność
+              </label>
+              <select
+                value={editImportance}
+                onChange={(e) =>
+                  setEditImportance(e.target.value as 'P1' | 'P3')
+                }
+                className="w-full min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+              >
+                <option value="P1">P1</option>
+                <option value="P3">P3</option>
+              </select>
+            </div>
+            <div className="sm:col-span-4 min-w-0">
+              <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Priorytet
+              </label>
+              <select
+                value={editPriority}
+                onChange={(e) =>
+                  setEditPriority(e.target.value as PlotPriority)
+                }
+                className="w-full min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+              >
+                <option value="LOW">Niski</option>
+                <option value="NORMAL">Normalny</option>
+                <option value="HIGH">Wysoki</option>
+              </select>
+            </div>
+            <div className="sm:col-span-5 min-w-0 flex flex-wrap items-center justify-between gap-2 pt-1">
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editBlocked}
+                  onChange={(e) => setEditBlocked(e.target.checked)}
+                  className="rounded border-slate-300 text-rose-600"
+                />
+                Zablokowana
+              </label>
+              <button
+                type="submit"
+                disabled={savingPlotEdit}
+                className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold shrink-0"
+              >
+                {savingPlotEdit ? 'Zapisywanie...' : 'Zapisz'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* Potwierdzenie usunięcia działki (PMO / IT) */}
+      {canEditAndDeletePlot && confirmDeletePlot && onDeletePlot && (
+        <div className="px-6 py-3.5 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-rose-900">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>
+              Czy na pewno chcesz usunąć działkę nr{' '}
+              <strong>{plot.number}</strong>? Usunięci zostaną też jej
+              właściciele, notatki i załączniki.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmDeletePlot(false)}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Anuluj
+            </button>
+            <button
+              type="button"
+              disabled={deletingPlot}
+              onClick={async () => {
+                setDeletingPlot(true);
+                try {
+                  await onDeletePlot(plot.id);
+                } finally {
+                  setDeletingPlot(false);
+                }
+              }}
+              className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-semibold"
+            >
+              {deletingPlot ? 'Usuwanie...' : 'Tak, usuń działkę'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Pasek statusu, zgód, wyjazdów i alertów SLA */}
       <div className="px-6 py-3.5 bg-slate-50/80 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-4">
@@ -466,12 +802,72 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
               ) : (
                 plot.owners.map((owner) => {
                   const tel = sanitizePhoneForTel(owner.phone);
+                  const isEditing = editingOwnerId === owner.id;
+
+                  if (isEditing) {
+                    return (
+                      <form
+                        key={owner.id}
+                        onSubmit={(e) => handleSaveOwnerEdit(e, owner.id)}
+                        className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-2.5"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                          <input
+                            type="text"
+                            required
+                            value={editOwnerName}
+                            onChange={(e) => setEditOwnerName(e.target.value)}
+                            placeholder="Imię i nazwisko *"
+                            className="sm:col-span-2 px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+                          />
+                          <input
+                            type="text"
+                            value={editOwnerPhone}
+                            onChange={(e) => setEditOwnerPhone(e.target.value)}
+                            placeholder="Telefon"
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+                          />
+                          <input
+                            type="text"
+                            value={editOwnerShare}
+                            onChange={(e) => setEditOwnerShare(e.target.value)}
+                            placeholder="Udział (np. 1/2)"
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+                          />
+                        </div>
+                        <input
+                          type="text"
+                          value={editOwnerAddress}
+                          onChange={(e) => setEditOwnerAddress(e.target.value)}
+                          placeholder="Adres zamieszkania (opcjonalnie)"
+                          className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingOwnerId(null)}
+                            className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                          >
+                            Anuluj
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={isSavingOwner}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-semibold"
+                          >
+                            {isSavingOwner ? 'Zapisywanie...' : 'Zapisz'}
+                          </button>
+                        </div>
+                      </form>
+                    );
+                  }
+
                   return (
                     <div
                       key={owner.id}
                       className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3"
                     >
-                      <div>
+                      <div className="min-w-0">
                         <p className="text-sm font-bold text-slate-900">
                           {owner.name}
                         </p>
@@ -479,6 +875,12 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
                           Udział: <strong>{owner.share}</strong> • Tel:{' '}
                           {owner.phone || 'Brak telefonu'}
                         </p>
+                        {owner.address && (
+                          <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1">
+                            <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                            <span>{owner.address}</span>
+                          </p>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -508,10 +910,22 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
                           }
                           className="text-xs font-semibold rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
                         >
-                          <option value="W trakcie">W trakcie</option>
+                          <option value="W biurze">W biurze</option>
+                          <option value="W terenie">W terenie</option>
                           <option value="Zgoda">Zgoda</option>
                           <option value="Odmowa">Odmowa</option>
                         </select>
+
+                        {canManageOwners && onUpdateOwner && !plot.isBlocked && (
+                          <button
+                            type="button"
+                            onClick={() => startEditOwner(owner)}
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50"
+                            title="Edytuj właściciela"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                        )}
 
                         {canDeleteOwnersAndMail && (
                           <button
@@ -563,6 +977,13 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
                     className="px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
                   />
                 </div>
+                <input
+                  type="text"
+                  value={newOwnerAddress}
+                  onChange={(e) => setNewOwnerAddress(e.target.value)}
+                  placeholder="Adres zamieszkania (opcjonalnie)"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white"
+                />
                 <div className="flex justify-end">
                   <button
                     type="submit"
@@ -579,19 +1000,10 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
         {tab === 'history' && (
           <div className="space-y-4">
             <form onSubmit={handleNoteSubmit} className="space-y-2">
-              <div className="flex flex-wrap gap-2">
-                {currentUser.role !== 'TEREN' && (
-                  <select
-                    value={noteType}
-                    onChange={(e) => setNoteType(e.target.value as HistoryType)}
-                    className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white"
-                  >
-                    <option value="PMO">{labels.PMO}</option>
-                    <option value="ASYSTENT">{labels.ASYSTENT}</option>
-                    <option value="WIZYTA">Wizyta w terenie ({labels.TEREN})</option>
-                    <option value="PROJEKTANT">{labels.PROJEKTANT}</option>
-                  </select>
-                )}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 shrink-0">
+                  {currentUser.name}
+                </span>
                 <input
                   type="text"
                   value={noteText}
@@ -601,7 +1013,7 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
                       ? 'Dodaj notatkę „Wizyta w terenie”...'
                       : 'Dodaj wpis do historii działki...'
                   }
-                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs"
+                  className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-slate-300 text-xs"
                 />
                 <button
                   type="submit"
@@ -619,15 +1031,11 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
                   className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-start justify-between gap-3"
                 >
                   <div>
-                    <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                      <span className="px-2 py-0.5 rounded bg-white border border-slate-200 font-semibold text-slate-700">
-                        {entry.type === 'WIZYTA'
-                          ? 'Wizyta w terenie'
-                          : labels[entry.type as Role] || entry.type}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                      <span className="font-semibold text-slate-800">
+                        {entry.authorName}
                       </span>
-                      <span className="font-semibold text-slate-700">
-                        {entry.authorName} ({labels[entry.authorRole] || entry.authorRole})
-                      </span>
+                      <span>wpisał notatkę</span>
                       <span>• {formatShortDate(entry.createdAt)}</span>
                     </div>
                     <p className="text-xs text-slate-800 mt-1.5">
@@ -754,24 +1162,54 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!newQuestion.trim()) return;
-                  await onAddDesignerTask(plot.id, newQuestion.trim());
+                  await onAddDesignerTask(
+                    plot.id,
+                    newQuestion.trim(),
+                    selectedDesignerId || null
+                  );
                   setNewQuestion('');
                 }}
-                className="flex gap-2"
+                className="space-y-2.5 p-3.5 rounded-xl bg-purple-50/60 border border-purple-200/80"
               >
-                <input
-                  type="text"
-                  value={newQuestion}
-                  onChange={(e) => setNewQuestion(e.target.value)}
-                  placeholder="Nowe zlecenie / pytanie do Projektanta..."
-                  className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs"
-                />
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold"
-                >
-                  Zleć Projektantowi
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <div className="sm:col-span-7">
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Wybierz projektanta (rola Projektant)
+                    </label>
+                    <select
+                      value={selectedDesignerId}
+                      onChange={(e) => setSelectedDesignerId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-800"
+                    >
+                      <option value="">Dowolny projektant (ogólne)</option>
+                      {designers.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({d.email})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="sm:col-span-5 sm:self-end flex justify-end">
+                    <button
+                      type="submit"
+                      className="w-full sm:w-auto px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold transition"
+                    >
+                      Zleć Projektantowi
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Komentarz / opis zlecenia
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={newQuestion}
+                    onChange={(e) => setNewQuestion(e.target.value)}
+                    placeholder="Wpisz komentarz, zlecenie lub pytanie do Projektanta..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs resize-y"
+                  />
+                </div>
               </form>
             )}
 
@@ -790,20 +1228,37 @@ export const PlotDetailPanel: React.FC<PlotDetailPanelProps> = ({
                         : 'bg-emerald-50/60 border-emerald-200'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-slate-500">
-                        Zgłosił: {t.createdByName} •{' '}
+                        Zgłosił: {t.createdByName}
+                        {t.assignedToName ? ` • Do: ${t.assignedToName}` : ''} •{' '}
                         {formatShortDate(t.createdAt)}
                       </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                          t.status === 'OPEN'
-                            ? 'bg-purple-200 text-purple-900'
-                            : 'bg-emerald-200 text-emerald-900'
-                        }`}
-                      >
-                        {t.status === 'OPEN' ? 'Otwarte' : 'Rozwiązane'}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                            t.status === 'OPEN'
+                              ? 'bg-purple-200 text-purple-900'
+                              : 'bg-emerald-200 text-emerald-900'
+                          }`}
+                        >
+                          {t.status === 'OPEN' ? 'Otwarte' : 'Rozwiązane'}
+                        </span>
+                        {onDeleteDesignerTask &&
+                          (currentUser.role === 'PMO' ||
+                            currentUser.role === 'IT' ||
+                            (currentUser.role === 'ASYSTENT' &&
+                              t.createdById === currentUser.id)) && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteDesignerTask(plot.id, t.id)}
+                              className="p-1 rounded-lg text-rose-600 hover:bg-rose-100 transition"
+                              title="Usuń zlecenie"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                      </div>
                     </div>
                     <p className="text-xs font-semibold text-slate-900 mt-1.5">
                       {t.question}

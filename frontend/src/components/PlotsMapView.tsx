@@ -67,8 +67,9 @@ const STATUS_COLOR_MAP: Record<PlotStatus, { stroke: string; fill: string }> = {
   'Zgoda Ustna': { stroke: '#0f766e', fill: '#14b8a6' },
   'Zgoda warunkowa': { stroke: '#4d7c0f', fill: '#84cc16' },
   'Ośw. C': { stroke: '#0369a1', fill: '#0ea5e9' },
-  'W trakcie': { stroke: '#1d4ed8', fill: '#3b82f6' },
-  Poczta: { stroke: '#b45309', fill: '#f59e0b' },
+  'W biurze': { stroke: '#4338ca', fill: '#6366f1' },
+  'W terenie': { stroke: '#c2410c', fill: '#f97316' },
+  Poczta: { stroke: '#1d4ed8', fill: '#3b82f6' },
   'Po stronie Projektanta': { stroke: '#6d28d9', fill: '#8b5cf6' },
   Odmowa: { stroke: '#b91c1c', fill: '#ef4444' },
 };
@@ -195,15 +196,17 @@ export const PlotsMapView: React.FC<PlotsMapViewProps> = ({
     if (!mapContainerRef.current || mapRef.current) return;
 
     const map = L.map(mapContainerRef.current, {
-      center: [51.11, 15.585],
-      zoom: 13,
+      center: [52.069, 19.48],
+      zoom: 6,
+      maxZoom: 19,
       zoomControl: true,
     });
 
     const osm = L.tileLayer(
       'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
       {
-        maxZoom: 20,
+        maxNativeZoom: 19,
+        maxZoom: 19,
         attribution: '&copy; OpenStreetMap',
       }
     );
@@ -215,7 +218,7 @@ export const PlotsMapView: React.FC<PlotsMapViewProps> = ({
         format: 'image/jpeg',
         transparent: false,
         version: '1.1.1',
-        maxZoom: 20,
+        maxZoom: 19,
         attribution: '&copy; GUGiK Geoportal 2 (Ortofotomapa)',
       }
     );
@@ -227,7 +230,7 @@ export const PlotsMapView: React.FC<PlotsMapViewProps> = ({
         format: 'image/png',
         transparent: true,
         version: '1.1.1',
-        maxZoom: 20,
+        maxZoom: 19,
         attribution: '&copy; GUGiK KIEG',
       }
     );
@@ -259,7 +262,16 @@ export const PlotsMapView: React.FC<PlotsMapViewProps> = ({
     searchLayerGroupRef.current = searchGroup;
     routeLayersGroupRef.current = routeGroup;
 
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && mapContainerRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        map.invalidateSize({ animate: false });
+      });
+      resizeObserver.observe(mapContainerRef.current);
+    }
+
     return () => {
+      resizeObserver?.disconnect();
       map.remove();
       mapRef.current = null;
       osmLayerRef.current = null;
@@ -271,15 +283,24 @@ export const PlotsMapView: React.FC<PlotsMapViewProps> = ({
     };
   }, []);
 
-  // Recalculate Leaflet map size & handle Esc in fullscreen mode
+  // Recalculate Leaflet map size, lock body scroll & handle Esc in fullscreen mode
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      mapRef.current?.invalidateSize();
+    const timer1 = window.setTimeout(() => {
+      mapRef.current?.invalidateSize({ animate: false });
     }, 60);
+    const timer2 = window.setTimeout(() => {
+      mapRef.current?.invalidateSize({ animate: false });
+    }, 250);
 
     if (!isFullscreen) {
-      return () => window.clearTimeout(timer);
+      return () => {
+        window.clearTimeout(timer1);
+        window.clearTimeout(timer2);
+      };
     }
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -288,7 +309,9 @@ export const PlotsMapView: React.FC<PlotsMapViewProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.clearTimeout(timer);
+      window.clearTimeout(timer1);
+      window.clearTimeout(timer2);
+      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [isFullscreen]);
@@ -813,6 +836,16 @@ export const PlotsMapView: React.FC<PlotsMapViewProps> = ({
 
             <button
               type="button"
+              onClick={() => mapRef.current?.setView([52.069, 19.48], 6)}
+              className="px-3 py-2 rounded-xl text-xs font-semibold border bg-white text-slate-700 border-slate-200 hover:bg-slate-50 flex items-center gap-1.5 transition"
+              title="Resetuj widok na całą Polskę"
+            >
+              <Focus className="w-3.5 h-3.5 text-indigo-600" />
+              Cała Polska
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 uldkCacheRef.current.clear();
                 setReloadNonce((n) => n + 1);
@@ -1241,12 +1274,12 @@ export const PlotsMapView: React.FC<PlotsMapViewProps> = ({
       <div
         className={
           isFullscreen
-            ? 'fixed inset-0 z-50 bg-white flex flex-col'
+            ? 'fixed inset-0 z-[1000] h-screen w-screen bg-white flex flex-col'
             : 'bg-white border border-slate-200/90 rounded-2xl shadow-soft overflow-hidden'
         }
       >
-        <div className="px-4 py-2.5 border-b border-slate-200/80 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="px-4 py-2.5 border-b border-slate-200/80 bg-slate-50/70 flex flex-wrap md:flex-nowrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
             {ALL_PLOT_STATUSES.map((status) => {
               const color = STATUS_COLOR_MAP[status]?.fill || '#64748b';
               const checked = visibleStatuses[status];
@@ -1280,7 +1313,7 @@ export const PlotsMapView: React.FC<PlotsMapViewProps> = ({
             })}
           </div>
 
-          <div className="text-slate-500 font-medium flex items-center gap-2.5">
+          <div className="text-slate-500 font-medium flex items-center gap-2.5 shrink-0 ml-auto whitespace-nowrap">
             {loadingProjectGeoms && (
               <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-600" />
             )}
@@ -1318,11 +1351,15 @@ export const PlotsMapView: React.FC<PlotsMapViewProps> = ({
             isFullscreen ? 'flex-1 min-h-0' : ''
           }`}
         >
-          <div className={`lg:col-span-8 ${isFullscreen ? 'h-full min-h-[360px]' : ''}`}>
+          <div
+            className={`lg:col-span-8 ${
+              isFullscreen ? 'h-full min-h-[360px]' : 'h-[540px]'
+            }`}
+            style={{ minHeight: isFullscreen ? '360px' : '460px' }}
+          >
             <div
               ref={mapContainerRef}
-              className={`w-full z-0 ${isFullscreen ? 'h-full' : 'h-[540px]'}`}
-              style={{ minHeight: isFullscreen ? '360px' : '460px' }}
+              className="w-full h-full z-0"
             />
           </div>
 

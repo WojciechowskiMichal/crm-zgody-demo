@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
+import { env } from '../config/env';
 
 export function errorHandler(
   err: unknown,
@@ -23,6 +24,10 @@ export function errorHandler(
     return;
   }
 
-  console.error('Unhandled error:', err);
+  if (env.isProd) {
+    console.error('Unhandled error:', err instanceof Error ? err.message : 'Unknown error');
+  } else {
+    console.error('Unhandled error:', err);
+  }
   res.status(500).json({ error: 'Wewnętrzny błąd serwera.' });
 }

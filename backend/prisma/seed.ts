@@ -53,17 +53,6 @@ async function main() {
     });
   }
 
-  const projectCount = await prisma.project.count();
-  if (projectCount === 0) {
-    await prisma.project.create({
-      data: {
-        name: 'Obręb Bielanka',
-        precinct: 'Bielanka',
-        investor: 'OPL',
-      },
-    });
-  }
-
   const auditCount = await prisma.auditLog.count();
   if (auditCount === 0) {
     await prisma.auditLog.create({

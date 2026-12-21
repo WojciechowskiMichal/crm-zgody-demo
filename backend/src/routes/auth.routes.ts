@@ -457,7 +457,7 @@ router.post('/register', authLimiter, async (req, res, next) => {
     }
 
     const settings = await prisma.appSettings.findUnique({ where: { id: 'default' } });
-    const allowedDomain = settings?.allowedDomain || '';
+    const allowedDomain = settings?.allowedDomain ?? '';
     const isForeignDomain = isForeignEmailDomain(normalizedEmail, allowedDomain);
     const passwordHash = await bcrypt.hash(password, 12);
 
@@ -598,7 +598,7 @@ router.post('/logout', async (req, res) => {
   res.json({ message: 'Wylogowano pomyślnie.' });
 });
 
-router.post('/change-password', requireAuth, async (req: AuthenticatedRequest, res, next) => {
+router.post('/change-password', authLimiter, requireAuth, async (req: AuthenticatedRequest, res, next) => {
   try {
     const { currentPassword, newPassword } = changePasswordSchema.parse(req.body);
     const user = await prisma.user.findUnique({ where: { id: req.user!.id } });

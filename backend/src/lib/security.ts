@@ -138,6 +138,56 @@ export function detectMagicFileType(
   return null;
 }
 
+/**
+ * Usuwa segmenty APP1 (EXIF/GPS/XMP) oraz COM z bufora JPEG bez utraty jakości obrazu.
+ */
+export function stripJpegExif(buffer: Buffer): Buffer {
+  if (buffer.length < 4 || buffer[0] !== 0xff || buffer[1] !== 0xd8) {
+    return buffer;
+  }
+
+  const chunks: Buffer[] = [buffer.subarray(0, 2)];
+  let offset = 2;
+
+  while (offset + 1 < buffer.length) {
+    if (buffer[offset] !== 0xff) {
+      chunks.push(buffer.subarray(offset));
+      break;
+    }
+
+    const marker = buffer[offset + 1];
+    if (marker === 0xda || marker === 0xd9) {
+      chunks.push(buffer.subarray(offset));
+      break;
+    }
+
+    if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      chunks.push(buffer.subarray(offset, offset + 2));
+      offset += 2;
+      continue;
+    }
+
+    if (offset + 4 > buffer.length) {
+      chunks.push(buffer.subarray(offset));
+      break;
+    }
+
+    const segLength = buffer.readUInt16BE(offset + 2);
+    const segEnd = offset + 2 + segLength;
+    if (segLength < 2 || segEnd > buffer.length) {
+      chunks.push(buffer.subarray(offset));
+      break;
+    }
+
+    if (marker !== 0xe1 && marker !== 0xfe) {
+      chunks.push(buffer.subarray(offset, segEnd));
+    }
+    offset = segEnd;
+  }
+
+  return Buffer.concat(chunks);
+}
+
 export function isForeignEmailDomain(email: string, allowedDomain: string): boolean {
   const cleanAllowed = allowedDomain.trim().toLowerCase().replace(/^@/, '');
   if (!cleanAllowed) return false;

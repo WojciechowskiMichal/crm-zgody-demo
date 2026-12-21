@@ -2,6 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
+.leaflet-container img {
+  max-width: none !important;
+}
+
+.leaflet-container .leaflet-tile {
+  mix-blend-mode: normal !important;
+}
+
 @layer base {
   body {
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';

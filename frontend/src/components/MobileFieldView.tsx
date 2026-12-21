@@ -22,9 +22,9 @@ import {
 } from '../types/crm';
 import {
   getGeoportalUrl,
-  getGoogleMapsUrl,
   getPlotConsentStats,
   getPlotSlaAlerts,
+  openPlotInGoogleMaps,
   sanitizePhoneForTel,
   SlaThresholds,
 } from '../utils/crmHelpers';
@@ -387,7 +387,6 @@ export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
         displayedPlots.map((plot) => {
           const stats = getPlotConsentStats(plot);
           const alerts = getPlotSlaAlerts(plot, slaThresholds);
-          const mapsUrl = getGoogleMapsUrl(plot, activeProject);
           const geoportalUrl = getGeoportalUrl(plot, activeProject);
 
           return (
@@ -423,15 +422,14 @@ export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
                     <Compass className="w-3.5 h-3.5" />
                     Geoportal
                   </a>
-                  <a
-                    href={mapsUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => openPlotInGoogleMaps(plot, activeProject)}
                     className="px-2.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold flex items-center gap-1 shrink-0"
                   >
                     <MapPin className="w-3.5 h-3.5" />
                     Mapa
-                  </a>
+                  </button>
                 </div>
               </div>
 
@@ -495,7 +493,8 @@ export const MobileFieldView: React.FC<MobileFieldViewProps> = ({
                           }
                           className="text-xs font-semibold rounded-lg border border-slate-300 bg-white px-2 py-1.5"
                         >
-                          <option value="W trakcie">W trakcie</option>
+                          <option value="W biurze">W biurze</option>
+                          <option value="W terenie">W terenie</option>
                           <option value="Zgoda">Zgoda</option>
                           <option value="Odmowa">Odmowa</option>
                         </select>

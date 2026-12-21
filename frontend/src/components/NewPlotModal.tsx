@@ -9,13 +9,15 @@ interface NewPlotModalProps {
     projectId: string;
     number: string;
     teryt: string;
+    locality?: string;
+    address?: string;
     importance: 'P1' | 'P3';
     priority: PlotPriority;
     owners: Array<{
       name: string;
       phone: string;
       share: string;
-      status: 'W trakcie';
+      status: 'W biurze';
     }>;
   }) => Promise<void>;
 }
@@ -27,6 +29,8 @@ export const NewPlotModal: React.FC<NewPlotModalProps> = ({
 }) => {
   const [number, setNumber] = useState('');
   const [teryt, setTeryt] = useState('');
+  const [locality, setLocality] = useState('');
+  const [address, setAddress] = useState('');
   const [importance, setImportance] = useState<'P1' | 'P3'>('P1');
   const [priority, setPriority] = useState<PlotPriority>('NORMAL');
   const [ownerName, setOwnerName] = useState('');
@@ -42,6 +46,8 @@ export const NewPlotModal: React.FC<NewPlotModalProps> = ({
         projectId: activeProject.id,
         number: number.trim(),
         teryt: teryt.trim(),
+        locality: locality.trim(),
+        address: address.trim(),
         importance,
         priority,
         owners: ownerName.trim()
@@ -50,7 +56,7 @@ export const NewPlotModal: React.FC<NewPlotModalProps> = ({
                 name: ownerName.trim(),
                 phone: ownerPhone.trim(),
                 share: '1/1',
-                status: 'W trakcie',
+                status: 'W biurze',
               },
             ]
           : [],
@@ -140,6 +146,33 @@ export const NewPlotModal: React.FC<NewPlotModalProps> = ({
                 <option value="NORMAL">Normalny</option>
                 <option value="LOW">Niski</option>
               </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Miejscowość (opcjonalnie)
+              </label>
+              <input
+                type="text"
+                value={locality}
+                onChange={(e) => setLocality(e.target.value)}
+                placeholder="np. Krzyżanowice"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Adres (opcjonalnie)
+              </label>
+              <input
+                type="text"
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="np. ul. Polna 12"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
             </div>
           </div>
 

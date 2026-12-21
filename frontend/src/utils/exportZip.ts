@@ -8,6 +8,7 @@ import {
   isPositiveConsent,
   sanitizeCSVCell,
   SlaThresholds,
+  triggerBlobDownload,
 } from './crmHelpers';
 
 export interface ProjectZipExportResult {
@@ -221,14 +222,7 @@ export async function exportProjectPackageZip(params: {
   const blob = await zip.generateAsync({ type: 'blob' });
   const slug = safeFileSegment(project.name).toLowerCase().replace(/\s+/g, '-');
   const filename = `paczka-${slug}-${new Date().toISOString().slice(0, 10)}.zip`;
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  triggerBlobDownload(blob, filename);
 
   return {
     filename,

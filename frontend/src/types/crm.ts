@@ -11,7 +11,8 @@ export const DEFAULT_ROLE_LABELS: RoleLabels = {
 };
 
 export type PlotStatus =
-  | 'W trakcie'
+  | 'W biurze'
+  | 'W terenie'
   | 'Zgoda'
   | 'Zgoda Ustna'
   | 'Zgoda warunkowa'
@@ -27,6 +28,7 @@ export interface Owner {
   plotId?: string;
   name: string;
   phone: string;
+  address?: string;
   share: string;
   status: PlotStatus;
 }
@@ -66,10 +68,18 @@ export interface Attachment {
   createdAt: string;
 }
 
+export interface DesignerOption {
+  id: string;
+  name: string;
+  email: string;
+}
+
 export interface DesignerTask {
   id: string;
   plotId?: string;
   question: string;
+  assignedToId?: string | null;
+  assignedToName?: string | null;
   resolution?: string | null;
   status: 'OPEN' | 'RESOLVED';
   createdById?: string | null;
@@ -85,6 +95,10 @@ export interface Plot {
   projectId: string;
   number: string;
   teryt: string;
+  locality?: string;
+  address?: string;
+  assignedDesignerId?: string | null;
+  assignedDesignerName?: string | null;
   importance: 'P1' | 'P3';
   priority: PlotPriority;
   status: PlotStatus;
@@ -99,6 +113,21 @@ export interface Plot {
   shipments: MailRecord[];
   designerTasks: DesignerTask[];
   attachments: Attachment[];
+}
+
+export interface TrashedPlot {
+  id: string;
+  projectId: string;
+  number: string;
+  teryt: string;
+  importance: 'P1' | 'P3';
+  status: PlotStatus;
+  deletedAt: string;
+  deletedByName?: string | null;
+  daysLeft: number;
+  project: { id: string; name: string; precinct: string };
+  owners: Owner[];
+  _count: { attachments: number; notes: number };
 }
 
 export interface Project {
@@ -161,7 +190,8 @@ export interface AuditLogEntry {
 export type KpiFilter =
   | 'Wszystkie'
   | 'Zgody (Wszystkie)'
-  | 'W trakcie'
+  | 'W biurze'
+  | 'W terenie'
   | 'Poczta'
   | 'Odmowa'
   | 'Zadania projektanta'

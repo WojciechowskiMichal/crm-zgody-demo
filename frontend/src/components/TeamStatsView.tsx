@@ -1,9 +1,11 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
   Briefcase,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   MessageSquare,
   Navigation,
@@ -20,7 +22,7 @@ import {
 import {
   ALL_PLOT_STATUSES,
   getPlotSlaAlerts,
-  isPositiveConsent,
+  isPlotCompleted,
   SlaThresholds,
 } from '../utils/crmHelpers';
 
@@ -37,8 +39,9 @@ const STATUS_BAR_COLOR: Record<PlotStatus, string> = {
   'Zgoda Ustna': 'bg-teal-500',
   'Zgoda warunkowa': 'bg-lime-500',
   'Ośw. C': 'bg-sky-500',
-  'W trakcie': 'bg-blue-500',
-  Poczta: 'bg-amber-500',
+  'W biurze': 'bg-indigo-500',
+  'W terenie': 'bg-orange-500',
+  Poczta: 'bg-blue-500',
   'Po stronie Projektanta': 'bg-violet-500',
   Odmowa: 'bg-rose-500',
 };
@@ -50,13 +53,18 @@ export const TeamStatsView: React.FC<TeamStatsViewProps> = ({
   slaThresholds,
   roleLabels,
 }) => {
+  const [showProjectsBreakdown, setShowProjectsBreakdown] = useState(false);
+  const [expandedProjectIds, setExpandedProjectIds] = useState<
+    Record<string, boolean>
+  >({});
+
   const labels: RoleLabels = {
     ...DEFAULT_ROLE_LABELS,
     ...(roleLabels || {}),
   };
   const summary = useMemo(() => {
     const totalPlots = plots.length;
-    const totalConsents = plots.filter((p) => isPositiveConsent(p.status)).length;
+    const totalConsents = plots.filter((p) => isPlotCompleted(p.status)).length;
     const consentRate =
       totalPlots > 0 ? Math.round((totalConsents / totalPlots) * 100) : 0;
 
@@ -70,16 +78,23 @@ export const TeamStatsView: React.FC<TeamStatsViewProps> = ({
     // Skuteczność wg projektów
     const byProject = projects.map((proj) => {
       const pPlots = plots.filter((p) => p.projectId === proj.id);
-      const consents = pPlots.filter((p) => isPositiveConsent(p.status)).length;
+      const consents = pPlots.filter((p) => isPlotCompleted(p.status)).length;
       const pct =
         pPlots.length > 0 ? Math.round((consents / pPlots.length) * 100) : 0;
       const pTrips = trips.filter((t) => t.projectId === proj.id).length;
+      const projectStatusCounts = ALL_PLOT_STATUSES.map((status) => {
+        const count = pPlots.filter((p) => p.status === status).length;
+        const statusPct =
+          pPlots.length > 0 ? Math.round((count / pPlots.length) * 100) : 0;
+        return { status, count, pct: statusPct };
+      });
       return {
         project: proj,
         total: pPlots.length,
         consents,
         pct,
         tripsCount: pTrips,
+        statusCounts: projectStatusCounts,
       };
     });
 
@@ -98,7 +113,7 @@ export const TeamStatsView: React.FC<TeamStatsViewProps> = ({
       const pPlots = plots.filter((p) => p.projectId === proj.id);
       cur.projectsCount++;
       cur.total += pPlots.length;
-      cur.consents += pPlots.filter((p) => isPositiveConsent(p.status)).length;
+      cur.consents += pPlots.filter((p) => isPlotCompleted(p.status)).length;
       investorMap.set(inv, cur);
     }
     const byInvestor = Array.from(investorMap.entries()).map(
@@ -247,9 +262,27 @@ export const TeamStatsView: React.FC<TeamStatsViewProps> = ({
       {/* Rozkład statusów + Skuteczność wg inwestorów */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-soft space-y-3.5">
-          <h3 className="text-sm font-bold text-slate-900">
-            Rozkład statusów działek ({summary.totalPlots})
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900">
+              Rozkład statusów działek ({summary.totalPlots})
+            </h3>
+            {summary.byProject.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowProjectsBreakdown((v) => !v)}
+                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 inline-flex items-center gap-1 transition"
+              >
+                {showProjectsBreakdown ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+                {showProjectsBreakdown
+                  ? 'Ukryj projekty'
+                  : `Rozwiń wg projektów (${summary.byProject.length})`}
+              </button>
+            )}
+          </div>
           <div className="space-y-2.5">
             {summary.statusCounts.map((item) => (
               <div key={item.status} className="space-y-1">
@@ -272,6 +305,71 @@ export const TeamStatsView: React.FC<TeamStatsViewProps> = ({
               </div>
             ))}
           </div>
+
+          {showProjectsBreakdown && summary.byProject.length > 0 && (
+            <div className="pt-3 border-t border-slate-200 space-y-2">
+              {summary.byProject.map((projItem) => {
+                const isExpanded = !!expandedProjectIds[projItem.project.id];
+                return (
+                  <div
+                    key={projItem.project.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedProjectIds((prev) => ({
+                          ...prev,
+                          [projItem.project.id]: !isExpanded,
+                        }))
+                      }
+                      className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-slate-100/80 transition"
+                    >
+                      <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5 min-w-0 truncate">
+                        {isExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+                        )}
+                        <span className="truncate">{projItem.project.name}</span>
+                        <span className="text-[11px] font-normal text-slate-500 shrink-0">
+                          ({projItem.project.precinct})
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-bold text-indigo-700 tabular-nums shrink-0">
+                        {projItem.total} dz. • {projItem.pct}% ukończ.
+                      </span>
+                    </button>
+
+                    {isExpanded && (
+                      <div className="px-3 pb-3 pt-1.5 space-y-2 border-t border-slate-200/80 bg-white">
+                        {projItem.statusCounts.map((st) => (
+                          <div key={st.status} className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="font-medium text-slate-700">
+                                {st.status}
+                              </span>
+                              <span className="font-bold text-slate-900 tabular-nums">
+                                {st.count} ({st.pct}%)
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  STATUS_BAR_COLOR[st.status]
+                                }`}
+                                style={{ width: `${st.pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-soft space-y-4">

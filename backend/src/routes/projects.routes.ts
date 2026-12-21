@@ -27,7 +27,7 @@ router.get('/', async (_req, res, next) => {
     const projects = await prisma.project.findMany({
       orderBy: { createdAt: 'asc' },
       include: {
-        _count: { select: { plots: true } },
+        _count: { select: { plots: { where: { deletedAt: null } } } },
       },
     });
     res.json({ projects });
@@ -129,7 +129,7 @@ router.get('/:id/summary', async (req, res, next) => {
 
     const [plots, trips, settings] = await Promise.all([
       prisma.plot.findMany({
-        where: { projectId: project.id },
+        where: { projectId: project.id, deletedAt: null },
         include: { notes: true, shipments: true },
       }),
       prisma.trip.findMany({ where: { projectId: project.id } }),
@@ -152,7 +152,7 @@ router.get('/:id/summary', async (req, res, next) => {
 
     for (const plot of plots) {
       if (POSITIVE_CONSENT_STATUSES.has(plot.status)) consentsAll += 1;
-      else if (plot.status === 'W trakcie') inProgress += 1;
+      else if (plot.status === 'W biurze' || plot.status === 'W terenie') inProgress += 1;
       else if (plot.status === 'Poczta') postal += 1;
       else if (plot.status === 'Odmowa') refusal += 1;
       else if (plot.status === 'Po stronie Projektanta') designerTasks += 1;
@@ -176,7 +176,8 @@ router.get('/:id/summary', async (req, res, next) => {
         plot.status === 'Po stronie Projektanta' &&
         (now - plot.statusChangedAt.getTime()) / dayMs > slaDesignerDays;
       const hasFieldSla =
-        plot.status === 'W trakcie' && (now - plot.updatedAt.getTime()) / dayMs > slaFieldDays;
+        (plot.status === 'W biurze' || plot.status === 'W terenie') &&
+        (now - plot.updatedAt.getTime()) / dayMs > slaFieldDays;
 
       if (hasMailSla || hasDesignerSla || hasFieldSla) slaAlertPlots += 1;
     }
@@ -217,7 +218,7 @@ router.get('/:id/export-csv', csvExportLimiter, requireRole('PMO', 'IT'), async 
 
     const [plots, settings] = await Promise.all([
       prisma.plot.findMany({
-        where: { projectId: project.id },
+        where: { projectId: project.id, deletedAt: null },
         include: { owners: true, notes: true, shipments: true },
         orderBy: { number: 'asc' },
       }),

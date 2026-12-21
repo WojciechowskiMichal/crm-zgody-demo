@@ -6,7 +6,7 @@ import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { writeAuditLog } from '../lib/audit';
-import { detectMagicFileType, sanitizePhone } from '../lib/security';
+import { detectMagicFileType, sanitizePhone, stripJpegExif } from '../lib/security';
 import { deleteStoredFile, readStoredFile, saveStoredFile } from '../lib/storage';
 import { AuthenticatedRequest, requireAuth, requireRole } from '../middleware/auth';
 import { env } from '../config/env';
@@ -44,7 +44,8 @@ const upload = multer({
 });
 
 const PLOT_STATUS_VALUES = [
-  'W trakcie',
+  'W biurze',
+  'W terenie',
   'Zgoda',
   'Zgoda Ustna',
   'Zgoda warunkowa',
@@ -58,17 +59,21 @@ const createPlotSchema = z.object({
   projectId: z.string().min(1),
   number: z.string().min(1).max(60),
   teryt: z.string().max(60).optional().default(''),
+  locality: z.string().max(120).optional().default(''),
+  address: z.string().max(200).optional().default(''),
+  assignedDesignerId: z.string().nullable().optional(),
   importance: z.enum(['P1', 'P3']).optional().default('P1'),
   priority: z.enum(['LOW', 'NORMAL', 'HIGH']).optional().default('NORMAL'),
-  status: z.enum(PLOT_STATUS_VALUES).optional().default('W trakcie'),
+  status: z.enum(PLOT_STATUS_VALUES).optional().default('W biurze'),
   isBlocked: z.boolean().optional().default(false),
   owners: z
     .array(
       z.object({
         name: z.string().min(1).max(120),
         phone: z.string().max(40).optional().default(''),
+        address: z.string().max(250).optional().default(''),
         share: z.string().max(30).optional().default('1/1'),
-        status: z.enum(PLOT_STATUS_VALUES).optional().default('W trakcie'),
+        status: z.enum(PLOT_STATUS_VALUES).optional().default('W biurze'),
       }),
     )
     .optional()
@@ -78,6 +83,9 @@ const createPlotSchema = z.object({
 const updatePlotSchema = z.object({
   number: z.string().min(1).max(60).optional(),
   teryt: z.string().max(60).optional(),
+  locality: z.string().max(120).optional(),
+  address: z.string().max(200).optional(),
+  assignedDesignerId: z.string().nullable().optional(),
   importance: z.enum(['P1', 'P3']).optional(),
   priority: z.enum(['LOW', 'NORMAL', 'HIGH']).optional(),
   status: z.enum(PLOT_STATUS_VALUES).optional(),
@@ -90,13 +98,47 @@ const bulkPlotsSchema = z.object({
   plotIds: z.array(z.string().min(1)).min(1),
   status: z.enum(PLOT_STATUS_VALUES).optional(),
   isBlocked: z.boolean().optional(),
+  assignedDesignerId: z.string().nullable().optional(),
 });
+
+const bulkDeletePlotsSchema = z.object({
+  projectId: z.string().min(1),
+  plotIds: z.array(z.string().min(1)).min(1),
+});
+
+const TRASH_RETENTION_DAYS = 30;
+const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+async function purgeExpiredTrash(): Promise<void> {
+  const cutoff = new Date(Date.now() - TRASH_RETENTION_MS);
+  const expired = await prisma.plot.findMany({
+    where: { deletedAt: { lt: cutoff } },
+    select: {
+      id: true,
+      attachments: { select: { filePath: true } },
+    },
+  });
+  if (expired.length === 0) return;
+
+  for (const plot of expired) {
+    for (const att of plot.attachments) {
+      await deleteStoredFile(`attachments/${path.basename(att.filePath)}`).catch(() => {});
+    }
+  }
+
+  await prisma.plot.deleteMany({
+    where: {
+      id: { in: expired.map((p) => p.id) },
+    },
+  });
+}
 
 const ownerSchema = z.object({
   name: z.string().min(1).max(120),
   phone: z.string().max(40).optional().default(''),
+  address: z.string().max(250).optional().default(''),
   share: z.string().max(30).optional().default('1/1'),
-  status: z.enum(PLOT_STATUS_VALUES).optional().default('W trakcie'),
+  status: z.enum(PLOT_STATUS_VALUES).optional().default('W biurze'),
 });
 
 const noteSchema = z.object({
@@ -118,6 +160,7 @@ const shipmentUpdateSchema = z.object({
 
 const designerTaskSchema = z.object({
   question: z.string().min(1).max(2000),
+  assignedToId: z.string().nullable().optional(),
 });
 
 const resolveTaskSchema = z.object({
@@ -135,6 +178,7 @@ router.get('/', async (req, res, next) => {
         where: {
           projectId: projectId || undefined,
           status: status || undefined,
+          deletedAt: null,
         },
         include: {
           owners: { orderBy: { createdAt: 'asc' } },
@@ -176,6 +220,53 @@ router.get('/', async (req, res, next) => {
   }
 });
 
+router.get('/designers', async (_req, res, next) => {
+  try {
+    const designers = await prisma.user.findMany({
+      where: { role: 'PROJEKTANT', status: 'ACTIVE' },
+      orderBy: { name: 'asc' },
+      select: { id: true, name: true, email: true },
+    });
+    res.json({ designers });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/trash', requireRole('PMO', 'IT'), async (req, res, next) => {
+  try {
+    await purgeExpiredTrash();
+    const projectId = req.query.projectId ? String(req.query.projectId) : undefined;
+    const trashed = await prisma.plot.findMany({
+      where: {
+        deletedAt: { not: null },
+        projectId: projectId || undefined,
+      },
+      include: {
+        project: { select: { id: true, name: true, precinct: true } },
+        owners: { orderBy: { createdAt: 'asc' } },
+        _count: { select: { attachments: true, notes: true } },
+      },
+      orderBy: { deletedAt: 'desc' },
+    });
+
+    const now = Date.now();
+    const plots = trashed.map((p) => {
+      const deletedMs = p.deletedAt ? p.deletedAt.getTime() : now;
+      const elapsedDays = Math.floor((now - deletedMs) / (24 * 60 * 60 * 1000));
+      const daysLeft = Math.max(0, TRASH_RETENTION_DAYS - elapsedDays);
+      return {
+        ...p,
+        daysLeft,
+      };
+    });
+
+    res.json({ plots });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.get('/:id', async (req, res, next) => {
   try {
     const plot = await prisma.plot.findUnique({
@@ -188,7 +279,7 @@ router.get('/:id', async (req, res, next) => {
         attachments: { orderBy: { createdAt: 'desc' } },
       },
     });
-    if (!plot) {
+    if (!plot || plot.deletedAt) {
       res.status(404).json({ error: 'Działka nie istnieje.' });
       return;
     }
@@ -207,11 +298,30 @@ router.post('/', requireRole('PMO', 'IT'), async (req: AuthenticatedRequest, res
       return;
     }
 
+    let assignedDesignerId: string | null = null;
+    let assignedDesignerName: string | null = null;
+    if (data.assignedDesignerId) {
+      const designer = await prisma.user.findFirst({
+        where: { id: data.assignedDesignerId, role: 'PROJEKTANT', status: 'ACTIVE' },
+        select: { id: true, name: true },
+      });
+      if (!designer) {
+        res.status(400).json({ error: 'Wybrany projektant nie istnieje lub nie jest aktywny.' });
+        return;
+      }
+      assignedDesignerId = designer.id;
+      assignedDesignerName = designer.name;
+    }
+
     const plot = await prisma.plot.create({
       data: {
         projectId: data.projectId,
         number: data.number.trim(),
         teryt: data.teryt.trim(),
+        locality: data.locality.trim(),
+        address: data.address.trim(),
+        assignedDesignerId,
+        assignedDesignerName,
         importance: data.importance,
         priority: data.priority,
         status: data.status,
@@ -220,6 +330,7 @@ router.post('/', requireRole('PMO', 'IT'), async (req: AuthenticatedRequest, res
           create: data.owners.map((o) => ({
             name: o.name.trim(),
             phone: sanitizePhone(o.phone),
+            address: o.address.trim(),
             share: o.share.trim(),
             status: o.status,
           })),
@@ -245,26 +356,56 @@ router.patch('/:id', requireRole('PMO', 'ASYSTENT', 'TEREN', 'PROJEKTANT', 'IT')
   try {
     const data = updatePlotSchema.parse(req.body);
     const existing = await prisma.plot.findUnique({ where: { id: req.params.id } });
-    if (!existing) {
+    if (!existing || existing.deletedAt) {
       res.status(404).json({ error: 'Działka nie istnieje.' });
       return;
     }
 
     if (
-      ['TEREN', 'ASYSTENT'].includes(req.user!.role) &&
+      ['TEREN', 'ASYSTENT', 'PROJEKTANT'].includes(req.user!.role) &&
       (data.number !== undefined ||
         data.teryt !== undefined ||
+        data.locality !== undefined ||
+        data.address !== undefined ||
         data.importance !== undefined ||
         data.isBlocked !== undefined)
     ) {
-      res.status(403).json({ error: 'Brak uprawnień do zmiany numeru, TERYT, ważności lub blokady działki.' });
+      res.status(403).json({ error: 'Brak uprawnień do zmiany numeru, TERYT, adresu, ważności lub blokady działki.' });
       return;
+    }
+
+    if (
+      ['TEREN', 'PROJEKTANT'].includes(req.user!.role) &&
+      data.assignedDesignerId !== undefined
+    ) {
+      res.status(403).json({ error: 'Brak uprawnień do przypisywania projektanta.' });
+      return;
+    }
+
+    let designerPatch: { assignedDesignerId?: string | null; assignedDesignerName?: string | null } = {};
+    if (data.assignedDesignerId !== undefined) {
+      if (!data.assignedDesignerId) {
+        designerPatch = { assignedDesignerId: null, assignedDesignerName: null };
+      } else {
+        const designer = await prisma.user.findFirst({
+          where: { id: data.assignedDesignerId, role: 'PROJEKTANT', status: 'ACTIVE' },
+          select: { id: true, name: true },
+        });
+        if (!designer) {
+          res.status(400).json({ error: 'Wybrany projektant nie istnieje lub nie jest aktywny.' });
+          return;
+        }
+        designerPatch = { assignedDesignerId: designer.id, assignedDesignerName: designer.name };
+      }
     }
 
     const updated = await prisma.plot.update({
       where: { id: existing.id },
       data: {
         ...data,
+        locality: data.locality !== undefined ? data.locality.trim() : undefined,
+        address: data.address !== undefined ? data.address.trim() : undefined,
+        ...designerPatch,
         statusChangedAt: data.status && data.status !== existing.status ? new Date() : undefined,
       },
     });
@@ -287,14 +428,118 @@ router.patch('/:id', requireRole('PMO', 'ASYSTENT', 'TEREN', 'PROJEKTANT', 'IT')
 router.delete('/:id', requireRole('PMO', 'IT'), async (req: AuthenticatedRequest, res, next) => {
   try {
     const existing = await prisma.plot.findUnique({ where: { id: req.params.id } });
-    if (!existing) {
+    if (!existing || existing.deletedAt) {
       res.status(404).json({ error: 'Działka nie istnieje.' });
       return;
     }
 
+    await purgeExpiredTrash();
+    await prisma.plot.update({
+      where: { id: existing.id },
+      data: {
+        deletedAt: new Date(),
+        deletedByName: req.user!.name,
+      },
+    });
+    await writeAuditLog(
+      req.user!.name,
+      req.user!.role,
+      'PLOT_TRASH',
+      `Przeniesiono działkę ${existing.number} do Kosza (30 dni)`,
+    );
+    res.json({ message: 'Działka została przeniesiona do Kosza (30 dni na przywrócenie).' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/bulk-delete', requireRole('PMO', 'IT'), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const { projectId, plotIds } = bulkDeletePlotsSchema.parse(req.body);
+    const matchingCount = await prisma.plot.count({
+      where: { id: { in: plotIds }, projectId, deletedAt: null },
+    });
+    if (matchingCount !== plotIds.length) {
+      res.status(400).json({
+        error: 'Akcja masowa odrzucona: część zaznaczonych działek nie istnieje lub jest już w Koszu.',
+      });
+      return;
+    }
+
+    await purgeExpiredTrash();
+    await prisma.plot.updateMany({
+      where: { id: { in: plotIds }, projectId, deletedAt: null },
+      data: {
+        deletedAt: new Date(),
+        deletedByName: req.user!.name,
+      },
+    });
+
+    await writeAuditLog(
+      req.user!.name,
+      req.user!.role,
+      'PLOT_BULK_TRASH',
+      `Przeniesiono ${plotIds.length} zaznaczonych działek w projekcie ${projectId} do Kosza (30 dni)`,
+    );
+
+    res.json({ deletedCount: plotIds.length });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/:id/restore', requireRole('PMO', 'IT'), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const existing = await prisma.plot.findUnique({ where: { id: req.params.id } });
+    if (!existing || !existing.deletedAt) {
+      res.status(404).json({ error: 'Działka nie znajduje się w Koszu.' });
+      return;
+    }
+
+    const restored = await prisma.plot.update({
+      where: { id: existing.id },
+      data: {
+        deletedAt: null,
+        deletedByName: null,
+      },
+    });
+
+    await writeAuditLog(
+      req.user!.name,
+      req.user!.role,
+      'PLOT_RESTORE',
+      `Przywrócono działkę ${existing.number} z Kosza`,
+    );
+
+    res.json({ plot: restored });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/:id/permanent', requireRole('PMO', 'IT'), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const existing = await prisma.plot.findUnique({
+      where: { id: req.params.id },
+      include: { attachments: { select: { filePath: true } } },
+    });
+    if (!existing || !existing.deletedAt) {
+      res.status(404).json({ error: 'Działka nie znajduje się w Koszu.' });
+      return;
+    }
+
+    for (const att of existing.attachments) {
+      await deleteStoredFile(`attachments/${path.basename(att.filePath)}`).catch(() => {});
+    }
+
     await prisma.plot.delete({ where: { id: existing.id } });
-    await writeAuditLog(req.user!.name, req.user!.role, 'PLOT_DELETE', `Usunięto działkę ${existing.number}`);
-    res.json({ message: 'Działka została usunięta.' });
+    await writeAuditLog(
+      req.user!.name,
+      req.user!.role,
+      'PLOT_DELETE_PERMANENT',
+      `Trwale usunięto działkę ${existing.number} z Kosza`,
+    );
+    res.json({ message: 'Działka została trwale usunięta.' });
   } catch (err) {
     next(err);
   }
@@ -302,24 +547,42 @@ router.delete('/:id', requireRole('PMO', 'IT'), async (req: AuthenticatedRequest
 
 router.post('/bulk', requireRole('PMO', 'IT'), async (req: AuthenticatedRequest, res, next) => {
   try {
-    const { projectId, plotIds, status, isBlocked } = bulkPlotsSchema.parse(req.body);
+    const { projectId, plotIds, status, isBlocked, assignedDesignerId } = bulkPlotsSchema.parse(req.body);
 
     const matchingCount = await prisma.plot.count({
-      where: { id: { in: plotIds }, projectId },
+      where: { id: { in: plotIds }, projectId, deletedAt: null },
     });
     if (matchingCount !== plotIds.length) {
       res.status(400).json({
-        error: 'Akcja masowa odrzucona: część zaznaczonych działek nie należy do aktywnego projektu.',
+        error: 'Akcja masowa odrzucona: część zaznaczonych działek nie należy do aktywnego projektu lub jest w Koszu.',
       });
       return;
     }
 
+    let designerBulkPatch: { assignedDesignerId?: string | null; assignedDesignerName?: string | null } = {};
+    if (assignedDesignerId !== undefined) {
+      if (!assignedDesignerId) {
+        designerBulkPatch = { assignedDesignerId: null, assignedDesignerName: null };
+      } else {
+        const designer = await prisma.user.findFirst({
+          where: { id: assignedDesignerId, role: 'PROJEKTANT', status: 'ACTIVE' },
+          select: { id: true, name: true },
+        });
+        if (!designer) {
+          res.status(400).json({ error: 'Wybrany projektant nie istnieje lub nie jest aktywny.' });
+          return;
+        }
+        designerBulkPatch = { assignedDesignerId: designer.id, assignedDesignerName: designer.name };
+      }
+    }
+
     await prisma.$transaction(async (tx) => {
       await tx.plot.updateMany({
-        where: { id: { in: plotIds }, projectId },
+        where: { id: { in: plotIds }, projectId, deletedAt: null },
         data: {
           status: status ?? undefined,
           isBlocked: isBlocked ?? undefined,
+          ...designerBulkPatch,
           statusChangedAt: status ? new Date() : undefined,
         },
       });
@@ -350,7 +613,7 @@ router.post('/:id/owners', requireRole('PMO', 'ASYSTENT', 'IT'), async (req: Aut
   try {
     const data = ownerSchema.parse(req.body);
     const plot = await prisma.plot.findUnique({ where: { id: req.params.id } });
-    if (!plot) {
+    if (!plot || plot.deletedAt) {
       res.status(404).json({ error: 'Działka nie istnieje.' });
       return;
     }
@@ -360,6 +623,7 @@ router.post('/:id/owners', requireRole('PMO', 'ASYSTENT', 'IT'), async (req: Aut
         plotId: plot.id,
         name: data.name.trim(),
         phone: sanitizePhone(data.phone),
+        address: data.address.trim(),
         share: data.share.trim(),
         status: data.status,
       },
@@ -382,14 +646,21 @@ router.patch('/:id/owners/:ownerId', requireRole('PMO', 'ASYSTENT', 'TEREN', 'IT
   try {
     const data = ownerSchema.partial().parse(req.body);
     const owner = await prisma.plotOwner.findFirst({
-      where: { id: req.params.ownerId, plotId: req.params.id },
+      where: {
+        id: req.params.ownerId,
+        plotId: req.params.id,
+        plot: { deletedAt: null },
+      },
     });
     if (!owner) {
       res.status(404).json({ error: 'Właściciel nie istnieje dla tej działki.' });
       return;
     }
 
-    if (req.user!.role === 'TEREN' && (data.name !== undefined || data.share !== undefined)) {
+    if (
+      req.user!.role === 'TEREN' &&
+      (data.name !== undefined || data.share !== undefined || data.address !== undefined)
+    ) {
       res.status(403).json({ error: 'Pracownik terenowy może aktualizować tylko status zgody i telefon właściciela.' });
       return;
     }
@@ -399,6 +670,7 @@ router.patch('/:id/owners/:ownerId', requireRole('PMO', 'ASYSTENT', 'TEREN', 'IT
       data: {
         name: data.name?.trim(),
         phone: data.phone !== undefined ? sanitizePhone(data.phone) : undefined,
+        address: data.address !== undefined ? data.address.trim() : undefined,
         share: data.share?.trim(),
         status: data.status,
       },
@@ -445,7 +717,7 @@ router.post('/:id/notes', async (req: AuthenticatedRequest, res, next) => {
   try {
     const data = noteSchema.parse(req.body);
     const plot = await prisma.plot.findUnique({ where: { id: req.params.id } });
-    if (!plot) {
+    if (!plot || plot.deletedAt) {
       res.status(404).json({ error: 'Działka nie istnieje.' });
       return;
     }
@@ -552,7 +824,7 @@ router.post('/:id/shipments', requireRole('PMO', 'ASYSTENT', 'IT'), async (req: 
   try {
     const data = shipmentCreateSchema.parse(req.body);
     const plot = await prisma.plot.findUnique({ where: { id: req.params.id } });
-    if (!plot) {
+    if (!plot || plot.deletedAt) {
       res.status(404).json({ error: 'Działka nie istnieje.' });
       return;
     }
@@ -618,11 +890,26 @@ router.delete('/:id/shipments/:shipmentId', requireRole('PMO', 'IT'), async (req
 // --- Designer Tasks ---
 router.post('/:id/designer-tasks', requireRole('PMO', 'ASYSTENT', 'IT'), async (req: AuthenticatedRequest, res, next) => {
   try {
-    const { question } = designerTaskSchema.parse(req.body);
+    const { question, assignedToId } = designerTaskSchema.parse(req.body);
     const plot = await prisma.plot.findUnique({ where: { id: req.params.id } });
-    if (!plot) {
+    if (!plot || plot.deletedAt) {
       res.status(404).json({ error: 'Działka nie istnieje.' });
       return;
+    }
+
+    let resolvedAssignedId: string | null = null;
+    let resolvedAssignedName: string | null = null;
+    if (assignedToId) {
+      const designer = await prisma.user.findFirst({
+        where: { id: assignedToId, role: 'PROJEKTANT', status: 'ACTIVE' },
+        select: { id: true, name: true },
+      });
+      if (!designer) {
+        res.status(400).json({ error: 'Wybrany projektant nie istnieje lub nie jest aktywny.' });
+        return;
+      }
+      resolvedAssignedId = designer.id;
+      resolvedAssignedName = designer.name;
     }
 
     const [task] = await prisma.$transaction([
@@ -630,6 +917,8 @@ router.post('/:id/designer-tasks', requireRole('PMO', 'ASYSTENT', 'IT'), async (
         data: {
           plotId: plot.id,
           question: question.trim(),
+          assignedToId: resolvedAssignedId,
+          assignedToName: resolvedAssignedName,
           status: 'OPEN',
           createdById: req.user!.id,
           createdByName: req.user!.name,
@@ -637,7 +926,16 @@ router.post('/:id/designer-tasks', requireRole('PMO', 'ASYSTENT', 'IT'), async (
       }),
       prisma.plot.update({
         where: { id: plot.id },
-        data: { status: 'Po stronie Projektanta', statusChangedAt: new Date() },
+        data: {
+          status: 'Po stronie Projektanta',
+          statusChangedAt: new Date(),
+          ...(resolvedAssignedId
+            ? {
+                assignedDesignerId: resolvedAssignedId,
+                assignedDesignerName: resolvedAssignedName,
+              }
+            : {}),
+        },
       }),
     ]);
 
@@ -681,7 +979,7 @@ router.patch(
         }),
         prisma.plot.update({
           where: { id: req.params.id },
-          data: { status: 'W trakcie', statusChangedAt: new Date() },
+          data: { status: 'W biurze', statusChangedAt: new Date() },
         }),
       ]);
 
@@ -689,10 +987,49 @@ router.patch(
         req.user!.name,
         req.user!.role,
         'DESIGNER_TASK_RESOLVE',
-        `Rozwiązano zadanie projektanta dla działki ${req.params.id}; przywrócono status "W trakcie"`,
+        `Rozwiązano zadanie projektanta dla działki ${req.params.id}; przywrócono status "W biurze"`,
       );
 
       res.json({ task: updated });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
+
+router.delete(
+  '/:id/designer-tasks/:taskId',
+  requireRole('PMO', 'ASYSTENT', 'IT'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const task = await prisma.designerTask.findFirst({
+        where: { id: req.params.taskId, plotId: req.params.id },
+      });
+      if (!task) {
+        res.status(404).json({ error: 'Zadanie projektanta nie istnieje.' });
+        return;
+      }
+
+      if (
+        req.user!.role === 'ASYSTENT' &&
+        task.createdById !== req.user!.id
+      ) {
+        res.status(403).json({
+          error: 'Asystent może usuwać wyłącznie własne zlecenia do projektanta.',
+        });
+        return;
+      }
+
+      await prisma.designerTask.delete({ where: { id: task.id } });
+
+      await writeAuditLog(
+        req.user!.name,
+        req.user!.role,
+        'DESIGNER_TASK_DELETE',
+        `Usunięto zlecenie projektanta dla działki ${req.params.id}`,
+      );
+
+      res.json({ message: 'Zlecenie projektanta zostało usunięte.' });
     } catch (err) {
       next(err);
     }
@@ -723,8 +1060,10 @@ router.post(
         return;
       }
 
+      const cleanBuffer =
+        detected === 'jpg' ? stripJpegExif(req.file.buffer) : req.file.buffer;
       const storedFilename = `${crypto.randomUUID()}.${detected}`;
-      await saveStoredFile(`attachments/${storedFilename}`, req.file.buffer, req.file.mimetype);
+      await saveStoredFile(`attachments/${storedFilename}`, cleanBuffer, req.file.mimetype);
 
       const attachment = await prisma.attachment.create({
         data: {
@@ -732,7 +1071,7 @@ router.post(
           name: path.basename(req.file.originalname),
           mimeType: req.file.mimetype,
           filePath: storedFilename,
-          sizeBytes: req.file.size,
+          sizeBytes: cleanBuffer.length,
           uploadedById: req.user!.id,
         },
       });

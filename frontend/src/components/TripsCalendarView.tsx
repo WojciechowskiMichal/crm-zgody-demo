@@ -27,6 +27,7 @@ import {
   CurrentWeather,
   DailyForecast,
   Plot,
+  PlotStatus,
   Project,
   Trip,
   UserAccount,
@@ -376,8 +377,20 @@ export const TripsCalendarView: React.FC<TripsCalendarViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [defaultWeatherCity]);
 
+  const TRIP_ALLOWED_PLOT_STATUSES: ReadonlySet<PlotStatus> = new Set([
+    'W biurze',
+    'W terenie',
+    'Poczta',
+    'Po stronie Projektanta',
+  ]);
+
   const projectPlotsForWizard = useMemo(
-    () => plots.filter((p) => p.projectId === tripProjectId),
+    () =>
+      plots.filter(
+        (p) =>
+          p.projectId === tripProjectId &&
+          TRIP_ALLOWED_PLOT_STATUSES.has(p.status)
+      ),
     [plots, tripProjectId]
   );
 
@@ -864,7 +877,7 @@ export const TripsCalendarView: React.FC<TripsCalendarViewProps> = ({
 
               {projectPlotsForWizard.length === 0 ? (
                 <p className="text-xs text-slate-400 italic">
-                  Wybrany projekt nie zawiera jeszcze działek.
+                  Brak dostępnych działek (wymagany status: W biurze, W terenie, Poczta lub Po stronie Projektanta).
                 </p>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-28 overflow-y-auto">

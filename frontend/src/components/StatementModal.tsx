@@ -205,7 +205,7 @@ export const StatementModal: React.FC<StatementModalProps> = ({
                             name: '........................................',
                             share: '1/1',
                             phone: '',
-                            status: 'W trakcie' as const,
+                            status: 'W biurze' as const,
                           },
                         ]
                     ).map((o) => (

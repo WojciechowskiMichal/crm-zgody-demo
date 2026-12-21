@@ -419,8 +419,8 @@ function pickInitialColor(layerName: string, index: number): RouteLayerColor {
   return COLOR_CYCLE[index % COLOR_CYCLE.length];
 }
 
-export const MAX_ROUTE_FILE_SIZE_BYTES = 15 * 1024 * 1024;
-export const MAX_ROUTE_FEATURES = 20000;
+export const MAX_ROUTE_FILE_SIZE_BYTES = 50 * 1024 * 1024;
+export const MAX_ROUTE_FEATURES = 100000;
 
 export function parseRouteFileToLayers(
   filename: string,
@@ -429,7 +429,7 @@ export function parseRouteFileToLayers(
 ): UploadedRouteLayer[] {
   if (new Blob([content]).size > MAX_ROUTE_FILE_SIZE_BYTES) {
     throw new Error(
-      `Plik "${filename}" przekracza maksymalny rozmiar 15 MB.`
+      `Plik "${filename}" przekracza maksymalny rozmiar 50 MB.`
     );
   }
   const baseName = stripExtension(filename);

@@ -61,12 +61,18 @@ model Plot {
   projectId             String
   number                String
   teryt                 String           @default("")
+  locality              String           @default("")
+  address               String           @default("")
+  assignedDesignerId    String?
+  assignedDesignerName  String?
   importance            String           @default("P1") // P1 | P3
   priority              String           @default("NORMAL") // LOW | NORMAL | HIGH
-  status                String           @default("W trakcie")
+  status                String           @default("W biurze")
   isBlocked             Boolean          @default(false)
   manualTripsAdjustment Int              @default(0)
   statusChangedAt       DateTime         @default(now())
+  deletedAt             DateTime?
+  deletedByName         String?
   createdAt             DateTime         @default(now())
   updatedAt             DateTime         @updatedAt
 
@@ -79,6 +85,7 @@ model Plot {
 
   @@index([projectId])
   @@index([status])
+  @@index([deletedAt])
 }
 
 model PlotOwner {
@@ -86,8 +93,9 @@ model PlotOwner {
   plotId    String
   name      String
   phone     String   @default("")
+  address   String   @default("")
   share     String   @default("1/1")
-  status    String   @default("W trakcie")
+  status    String   @default("W biurze")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -131,6 +139,8 @@ model DesignerTask {
   id             String    @id @default(cuid())
   plotId         String
   question       String
+  assignedToId   String?
+  assignedToName String?
   resolution     String?
   status         String    @default("OPEN") // OPEN | RESOLVED
   createdById    String?
@@ -186,9 +196,9 @@ model AppSettings {
   slaMailDays          Int      @default(14)
   slaDesignerDays      Int      @default(7)
   slaFieldDays         Int      @default(7)
-  companyName          String   @default("Przykładowa Firma Sp. z o.o.")
+  companyName          String   @default("Techsoft Sp. z o.o.")
   defaultInvestor      String   @default("OPL")
-  allowedDomain        String   @default("")
+  allowedDomain        String   @default("etechsoft.pl")
   defaultWeatherCity   String   @default("Lwówek Śląski")
   csvSeparator         String   @default(";")
   tableDensity         String   @default("compact")

@@ -6,10 +6,10 @@ import {
   CalendarDays,
   CheckCircle2,
   CheckSquare,
-  Clock,
   Compass,
   Download,
   FileArchive,
+  FileBarChart2,
   FilePlus2,
   Layers,
   Loader2,
@@ -17,6 +17,7 @@ import {
   LogOut,
   Mail,
   Map as MapIcon,
+  MapPin,
   Pencil,
   Plus,
   Search,
@@ -36,6 +37,7 @@ import {
   clearTokens,
   getAccessToken,
   resolveApiUrl,
+  restoreSession,
 } from './api/client';
 import { AuthScreen } from './components/AuthScreen';
 import { ImportModal } from './components/ImportModal';
@@ -49,15 +51,18 @@ import { OwnersGroupView } from './components/OwnersGroupView';
 import { PlotDetailPanel } from './components/PlotDetailPanel';
 import { PlotsMapView } from './components/PlotsMapView';
 import { ProjectModal } from './components/ProjectModal';
+import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
 import { StatementModal } from './components/StatementModal';
 import { TeamStatsView } from './components/TeamStatsView';
+import { TrashView } from './components/TrashView';
 import { TripsCalendarView } from './components/TripsCalendarView';
 import { exportProjectPackageZip } from './utils/exportZip';
 import {
   AppSettings,
   AuditLogEntry,
   DEFAULT_SETTINGS,
+  DesignerOption,
   HistoryType,
   KpiFilter,
   MailStatus,
@@ -65,6 +70,7 @@ import {
   PlotStatus,
   Project,
   Role,
+  TrashedPlot,
   Trip,
   UserAccount,
 } from './types/crm';
@@ -77,6 +83,7 @@ import {
   isPlotCompleted,
   isPositiveConsent,
   SlaThresholds,
+  triggerBlobDownload,
 } from './utils/crmHelpers';
 import { UldkParcelResult } from './utils/uldk';
 
@@ -85,8 +92,9 @@ const STATUS_BADGE_MAP: Record<PlotStatus, string> = {
   'Zgoda Ustna': 'bg-emerald-100 text-emerald-800',
   'Zgoda warunkowa': 'bg-teal-100 text-teal-800',
   'Ośw. C': 'bg-green-100 text-green-800',
-  'W trakcie': 'bg-blue-100 text-blue-800',
-  Poczta: 'bg-amber-100 text-amber-800',
+  'W biurze': 'bg-indigo-100 text-indigo-800',
+  'W terenie': 'bg-orange-100 text-orange-800',
+  Poczta: 'bg-blue-100 text-blue-800',
   Odmowa: 'bg-rose-100 text-rose-800',
   'Po stronie Projektanta': 'bg-purple-100 text-purple-800',
 };
@@ -98,12 +106,21 @@ export function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [plots, setPlots] = useState<Plot[]>([]);
+  const [trashedPlots, setTrashedPlots] = useState<TrashedPlot[]>([]);
   const [trips, setTrips] = useState<Trip[]>([]);
   const [users, setUsers] = useState<UserAccount[]>([]);
+  const [designers, setDesigners] = useState<DesignerOption[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
   const [mainSection, setMainSection] = useState<
-    'crm' | 'owners' | 'map' | 'trips' | 'stats' | 'settings'
+    | 'crm'
+    | 'owners'
+    | 'map'
+    | 'trips'
+    | 'stats'
+    | 'reports'
+    | 'trash'
+    | 'settings'
   >('crm');
   const [showMobileView, setShowMobileView] = useState(false);
   const [itTab, setItTab] = useState<ITTab>('projects');
@@ -115,6 +132,7 @@ export function App() {
 
   // Masowa edycja
   const [bulkStatus, setBulkStatus] = useState<PlotStatus>('Zgoda');
+  const [bulkDesignerId, setBulkDesignerId] = useState<string>('');
 
   // Modale
   const [printPlot, setPrintPlot] = useState<Plot | null>(null);
@@ -132,22 +150,31 @@ export function App() {
 
   const loadWorkspaceData = useCallback(
     async (user: UserAccount) => {
-      const [projRes, plotsRes, tripsRes, settingsRes] = await Promise.all([
+      const [projRes, plotsRes, tripsRes, settingsRes, designersRes] = await Promise.all([
         api.projects.list(),
         api.plots.list(),
         api.trips.list(),
         api.settings.get(),
+        api.plots.listDesigners().catch(() => ({ designers: [] })),
       ]);
 
       setProjects(projRes.projects);
       setPlots(plotsRes.plots);
       setTrips(tripsRes.trips);
       setSettings(settingsRes.settings);
+      setDesigners(designersRes.designers);
 
       setActiveProjectId((prev) => {
         if (prev && projRes.projects.some((p) => p.id === prev)) return prev;
         return projRes.projects[0]?.id || '';
       });
+
+      if (user.role === 'PMO' || user.role === 'IT') {
+        const trashRes = await api.plots.trash();
+        setTrashedPlots(trashRes.plots);
+      } else {
+        setTrashedPlots([]);
+      }
 
       if (user.role === 'IT') {
         const [usersRes, logsRes] = await Promise.all([
@@ -165,9 +192,12 @@ export function App() {
   useEffect(() => {
     let active = true;
     const init = async () => {
-      const token = getAccessToken();
+      let token = getAccessToken();
       if (!token) {
-        setBootstrapping(false);
+        token = await restoreSession();
+      }
+      if (!token) {
+        if (active) setBootstrapping(false);
         return;
       }
       try {
@@ -205,6 +235,10 @@ export function App() {
       ]);
       setPlots(plotsRes.plots);
       setTrips(tripsRes.trips);
+      if (currentUser?.role === 'PMO' || currentUser?.role === 'IT') {
+        const trashRes = await api.plots.trash();
+        setTrashedPlots(trashRes.plots);
+      }
       if (currentUser?.role === 'IT') {
         const logsRes = await api.auditLogs.list(200);
         setAuditLogs(logsRes.logs);
@@ -245,8 +279,11 @@ export function App() {
     const consents = projectPlots.filter((p) =>
       isPositiveConsent(p.status)
     ).length;
-    const inProgress = projectPlots.filter(
-      (p) => p.status === 'W trakcie'
+    const inOffice = projectPlots.filter(
+      (p) => p.status === 'W biurze'
+    ).length;
+    const inField = projectPlots.filter(
+      (p) => p.status === 'W terenie'
     ).length;
     const mail = projectPlots.filter((p) => p.status === 'Poczta').length;
     const refusal = projectPlots.filter((p) => p.status === 'Odmowa').length;
@@ -262,7 +299,8 @@ export function App() {
     return {
       total,
       consents,
-      inProgress,
+      inOffice,
+      inField,
       mail,
       refusal,
       designer,
@@ -275,7 +313,8 @@ export function App() {
     return projectPlots.filter((p) => {
       if (kpiFilter === 'Zgody (Wszystkie)' && !isPositiveConsent(p.status))
         return false;
-      if (kpiFilter === 'W trakcie' && p.status !== 'W trakcie') return false;
+      if (kpiFilter === 'W biurze' && p.status !== 'W biurze') return false;
+      if (kpiFilter === 'W terenie' && p.status !== 'W terenie') return false;
       if (kpiFilter === 'Poczta' && p.status !== 'Poczta') return false;
       if (kpiFilter === 'Odmowa' && p.status !== 'Odmowa') return false;
       if (
@@ -335,7 +374,7 @@ export function App() {
 
   useEffect(() => {
     document.title = `${settings.appName || 'CRM-Zgody'} — ${
-      settings.companyName || 'Przykładowa Firma'
+      settings.companyName || 'Techsoft'
     }`;
   }, [settings.appName, settings.companyName]);
 
@@ -386,6 +425,37 @@ export function App() {
     }
   };
 
+  const handleUpdatePlot = async (
+    plotId: string,
+    data: {
+      number?: string;
+      teryt?: string;
+      importance?: 'P1' | 'P3';
+      priority?: Plot['priority'];
+      isBlocked?: boolean;
+    }
+  ) => {
+    try {
+      await api.plots.update(plotId, data);
+      await refreshPlots();
+    } catch (err) {
+      showError(err, 'Nie udało się zaktualizować działki.');
+      throw err;
+    }
+  };
+
+  const handleDeletePlot = async (plotId: string) => {
+    try {
+      await api.plots.delete(plotId);
+      setSelectedPlotId((prev) => (prev === plotId ? null : prev));
+      setSelectedPlotIds((prev) => prev.filter((id) => id !== plotId));
+      await refreshPlots();
+    } catch (err) {
+      showError(err, 'Nie udało się usunąć działki.');
+      throw err;
+    }
+  };
+
   const handleAdjustTrips = async (plotId: string, delta: number) => {
     const target = plots.find((p) => p.id === plotId);
     if (!target) return;
@@ -401,13 +471,32 @@ export function App() {
 
   const handleAddOwner = async (
     plotId: string,
-    owner: { name: string; phone: string; share: string }
+    owner: { name: string; phone: string; address?: string; share: string }
   ) => {
     try {
-      await api.plots.addOwner(plotId, { ...owner, status: 'W trakcie' });
+      await api.plots.addOwner(plotId, { ...owner, status: 'W biurze' });
       await refreshPlots();
     } catch (err) {
       showError(err, 'Nie udało się dodać właściciela.');
+    }
+  };
+
+  const handleUpdateOwner = async (
+    plotId: string,
+    ownerId: string,
+    data: {
+      name?: string;
+      phone?: string;
+      address?: string;
+      share?: string;
+      status?: PlotStatus;
+    }
+  ) => {
+    try {
+      await api.plots.updateOwner(plotId, ownerId, data);
+      await refreshPlots();
+    } catch (err) {
+      showError(err, 'Nie udało się zaktualizować danych właściciela.');
     }
   };
 
@@ -416,12 +505,7 @@ export function App() {
     ownerId: string,
     status: PlotStatus
   ) => {
-    try {
-      await api.plots.updateOwner(plotId, ownerId, { status });
-      await refreshPlots();
-    } catch (err) {
-      showError(err, 'Nie udało się zaktualizować statusu właściciela.');
-    }
+    await handleUpdateOwner(plotId, ownerId, { status });
   };
 
   const handleDeleteOwner = async (plotId: string, ownerId: string) => {
@@ -486,12 +570,28 @@ export function App() {
     }
   };
 
-  const handleAddDesignerTask = async (plotId: string, question: string) => {
+  const handleAddDesignerTask = async (
+    plotId: string,
+    question: string,
+    assignedToId?: string | null
+  ) => {
     try {
-      await api.plots.addDesignerTask(plotId, question);
+      await api.plots.addDesignerTask(plotId, question, assignedToId);
       await refreshPlots();
     } catch (err) {
       showError(err, 'Nie udało się zlecić zadania projektantowi.');
+    }
+  };
+
+  const handleAssignPlotDesigner = async (
+    plotId: string,
+    assignedDesignerId: string | null
+  ) => {
+    try {
+      await api.plots.update(plotId, { assignedDesignerId });
+      await refreshPlots();
+    } catch (err) {
+      showError(err, 'Nie udało się przypisać projektanta do działki.');
     }
   };
 
@@ -505,6 +605,15 @@ export function App() {
       await refreshPlots();
     } catch (err) {
       showError(err, 'Nie udało się rozwiązać zadania.');
+    }
+  };
+
+  const handleDeleteDesignerTask = async (plotId: string, taskId: string) => {
+    try {
+      await api.plots.removeDesignerTask(plotId, taskId);
+      await refreshPlots();
+    } catch (err) {
+      showError(err, 'Nie udało się usunąć zlecenia projektanta.');
     }
   };
 
@@ -523,14 +632,7 @@ export function App() {
   ) => {
     try {
       const blob = await api.plots.downloadAttachmentBlob(attachmentId);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(blob, filename);
     } catch (err) {
       showError(err, 'Nie udało się pobrać załącznika.');
     }
@@ -596,6 +698,63 @@ export function App() {
     }
   };
 
+  const handleBulkAssignDesigner = async () => {
+    if (selectedPlotIds.length === 0 || !activeProject) return;
+    try {
+      await api.plots.bulk({
+        projectId: activeProject.id,
+        plotIds: selectedPlotIds,
+        assignedDesignerId: bulkDesignerId || null,
+      });
+      setSelectedPlotIds([]);
+      await refreshPlots();
+    } catch (err) {
+      showError(err, 'Nie udało się przypisać projektanta do zaznaczonych działek.');
+    }
+  };
+
+  const handleBulkDeletePlots = async () => {
+    if (selectedPlotIds.length === 0 || !activeProject) return;
+    if (
+      !window.confirm(
+        `Czy na pewno chcesz przenieść zaznaczone działki (${selectedPlotIds.length}) do Kosza na 30 dni?`
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.plots.bulkDelete({
+        projectId: activeProject.id,
+        plotIds: selectedPlotIds,
+      });
+      if (selectedPlotId && selectedPlotIds.includes(selectedPlotId)) {
+        setSelectedPlotId(null);
+      }
+      setSelectedPlotIds([]);
+      await refreshPlots();
+    } catch (err) {
+      showError(err, 'Nie udało się usunąć zaznaczonych działek.');
+    }
+  };
+
+  const handleRestorePlotFromTrash = async (plotId: string) => {
+    try {
+      await api.plots.restore(plotId);
+      await refreshPlots();
+    } catch (err) {
+      showError(err, 'Nie udało się przywrócić działki z Kosza.');
+    }
+  };
+
+  const handlePermanentDeleteFromTrash = async (plotId: string) => {
+    try {
+      await api.plots.permanentDelete(plotId);
+      await refreshPlots();
+    } catch (err) {
+      showError(err, 'Nie udało się trwale usunąć działki.');
+    }
+  };
+
   // --- Dodawanie z ULDK, CSV, Eksport ---
   const handleAddPlotFromUldk = async (parcel: UldkParcelResult) => {
     if (!activeProject) return;
@@ -606,7 +765,7 @@ export function App() {
         teryt: parcel.teryt,
         importance: 'P1',
         priority: 'NORMAL',
-        status: 'W trakcie',
+        status: 'W biurze',
       });
       await refreshPlots();
       setSelectedPlotId(res.plot.id);
@@ -630,14 +789,10 @@ export function App() {
     if (!activeProject) return;
     try {
       const blob = await api.projects.exportCsvBlob(activeProject.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `crm-zgody-${activeProject.precinct.toLowerCase()}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      const safeName = (activeProject.precinct || activeProject.name || activeProject.id)
+        .toLowerCase()
+        .replace(/[<>:"/\\|?*\s]+/g, '-');
+      triggerBlobDownload(blob, `crm-zgody-${safeName}.csv`);
     } catch (err) {
       showError(err, 'Nie udało się wyeksportować pliku CSV.');
     }
@@ -700,7 +855,7 @@ export function App() {
       <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center gap-3">
         <Loader2 className="w-8 h-8 animate-spin text-indigo-400" />
         <p className="text-sm text-slate-300 font-medium">
-          Łączenie z serwerem CRM - Zgody...
+          Łączenie z serwerem Techsoft CRM-Zgody...
         </p>
       </div>
     );
@@ -720,7 +875,7 @@ export function App() {
   const isCompactTable = settings.tableDensity === 'compact';
   const consentPercent =
     kpiStats.total > 0
-      ? Math.round((kpiStats.consents / kpiStats.total) * 100)
+      ? Math.round((kpiStats.completed / kpiStats.total) * 100)
       : 0;
 
   const crmWorkspace = activeProject ? (
@@ -751,9 +906,9 @@ export function App() {
           <p className="text-xs text-slate-500 mt-0.5">
             Inwestor:{' '}
             <strong className="text-slate-700">{activeProject.investor}</strong>{' '}
-            <span className="text-slate-300 mx-1">•</span> Postęp zgód:{' '}
+            <span className="text-slate-300 mx-1">•</span> Postęp:{' '}
             <strong className="text-emerald-700">{consentPercent}%</strong> (
-            {kpiStats.consents}/{kpiStats.total} działek)
+            {kpiStats.completed}/{kpiStats.total} działek)
           </p>
         </div>
 
@@ -768,8 +923,8 @@ export function App() {
         </div>
       </div>
 
-      {/* Pasek KPI (6 klikalnych kafelków) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3.5">
+      {/* Pasek KPI (7 klikalnych kafelków) */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
         {(
           [
             {
@@ -798,16 +953,28 @@ export function App() {
                 'ring-2 ring-emerald-500 border-emerald-500 shadow-md',
             },
             {
-              key: 'W trakcie' as KpiFilter,
-              label: 'W trakcie',
-              value: kpiStats.inProgress,
-              sub: 'Rozmowy w terenie',
-              icon: Clock,
-              gradient: 'from-white to-blue-50/70',
-              border: 'border-blue-200/80',
-              iconBox: 'bg-blue-600 text-white',
-              valueColor: 'text-blue-900',
-              activeRing: 'ring-2 ring-blue-500 border-blue-500 shadow-md',
+              key: 'W biurze' as KpiFilter,
+              label: 'W biurze',
+              value: kpiStats.inOffice,
+              sub: 'Jeszcze przed terenem',
+              icon: Building2,
+              gradient: 'from-white to-indigo-50/70',
+              border: 'border-indigo-200/80',
+              iconBox: 'bg-indigo-600 text-white',
+              valueColor: 'text-indigo-900',
+              activeRing: 'ring-2 ring-indigo-500 border-indigo-500 shadow-md',
+            },
+            {
+              key: 'W terenie' as KpiFilter,
+              label: 'W terenie',
+              value: kpiStats.inField,
+              sub: 'Zawiezione w teren',
+              icon: MapPin,
+              gradient: 'from-white to-orange-50/70',
+              border: 'border-orange-200/80',
+              iconBox: 'bg-orange-500 text-white',
+              valueColor: 'text-orange-900',
+              activeRing: 'ring-2 ring-orange-500 border-orange-500 shadow-md',
             },
             {
               key: 'Poczta' as KpiFilter,
@@ -815,11 +982,11 @@ export function App() {
               value: kpiStats.mail,
               sub: 'Wysyłki i awiza',
               icon: Mail,
-              gradient: 'from-white to-amber-50/70',
-              border: 'border-amber-200/80',
-              iconBox: 'bg-amber-500 text-white',
-              valueColor: 'text-amber-900',
-              activeRing: 'ring-2 ring-amber-500 border-amber-500 shadow-md',
+              gradient: 'from-white to-blue-50/70',
+              border: 'border-blue-200/80',
+              iconBox: 'bg-blue-600 text-white',
+              valueColor: 'text-blue-900',
+              activeRing: 'ring-2 ring-blue-500 border-blue-500 shadow-md',
             },
             {
               key: 'Odmowa' as KpiFilter,
@@ -1002,6 +1169,26 @@ export function App() {
               Zmień status
             </button>
 
+            <select
+              value={bulkDesignerId}
+              onChange={(e) => setBulkDesignerId(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs font-semibold"
+            >
+              <option value="">Brak projektanta</option>
+              {designers.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleBulkAssignDesigner}
+              className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-xs font-semibold"
+            >
+              Przypisz projektanta
+            </button>
+
             <button
               type="button"
               onClick={() => handleBulkBlockToggle(true)}
@@ -1017,6 +1204,14 @@ export function App() {
             >
               <Unlock className="w-3 h-3" />
               Odblokuj
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkDeletePlots}
+              className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold inline-flex items-center gap-1"
+            >
+              <Trash2 className="w-3 h-3" />
+              Usuń zaznaczone
             </button>
           </div>
         </div>
@@ -1104,6 +1299,7 @@ export function App() {
                         <th className="px-3.5 py-3">Ważność</th>
                       )}
                       <th className="px-3.5 py-3">Status</th>
+                      <th className="px-3.5 py-3">Projektant</th>
                       <th className="px-3.5 py-3">Zgody</th>
                       {settings.showColumnTrips && (
                         <th className="px-3.5 py-3">Wyjazdy</th>
@@ -1165,6 +1361,13 @@ export function App() {
                                 ? ` +${plot.owners.length - 1}`
                                 : ''}
                             </p>
+                            {(plot.locality || plot.address) && (
+                              <p className="text-[10px] text-slate-400 truncate max-w-[160px]">
+                                {[plot.locality, plot.address]
+                                  .filter(Boolean)
+                                  .join(', ')}
+                              </p>
+                            )}
                           </td>
                           {settings.showColumnTeryt && (
                             <td
@@ -1209,6 +1412,37 @@ export function App() {
                             className={`px-3.5 ${
                               isCompactTable ? 'py-2' : 'py-3'
                             }`}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {canManageProjects || currentUser.role === 'ASYSTENT' ? (
+                              <select
+                                value={plot.assignedDesignerId || ''}
+                                onChange={(e) =>
+                                  handleAssignPlotDesigner(
+                                    plot.id,
+                                    e.target.value || null
+                                  )
+                                }
+                                className="px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-medium text-slate-700 max-w-[150px]"
+                                title="Przypisz projektanta"
+                              >
+                                <option value="">— Brak —</option>
+                                {designers.map((d) => (
+                                  <option key={d.id} value={d.id}>
+                                    {d.name}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span className="text-[11px] text-slate-600">
+                                {plot.assignedDesignerName || '—'}
+                              </span>
+                            )}
+                          </td>
+                          <td
+                            className={`px-3.5 ${
+                              isCompactTable ? 'py-2' : 'py-3'
+                            }`}
                           >
                             <span className="font-bold text-slate-800 tabular-nums">
                               {stats.consentedCount}/{stats.totalOwners}
@@ -1248,7 +1482,7 @@ export function App() {
                     {filteredPlots.length === 0 && (
                       <tr>
                         <td
-                          colSpan={8}
+                          colSpan={9}
                           className="px-6 py-10 text-center text-xs text-slate-500"
                         >
                           Brak działek spełniających wybrane kryteria filtrowania.
@@ -1268,13 +1502,17 @@ export function App() {
                 plot={selectedPlot}
                 project={activeProject}
                 currentUser={currentUser}
+                designers={designers}
                 companyName={settings.companyName}
                 roleLabels={settings.roleLabels}
                 slaThresholds={slaThresholds}
                 onClose={() => setSelectedPlotId(null)}
                 onChangePlotStatus={handleChangePlotStatus}
+                onUpdatePlot={handleUpdatePlot}
+                onDeletePlot={handleDeletePlot}
                 onAdjustTrips={handleAdjustTrips}
                 onAddOwner={handleAddOwner}
+                onUpdateOwner={handleUpdateOwner}
                 onUpdateOwnerStatus={handleUpdateOwnerStatus}
                 onDeleteOwner={handleDeleteOwner}
                 onAddNote={handleAddNote}
@@ -1284,6 +1522,7 @@ export function App() {
                 onDeleteShipment={handleDeleteShipment}
                 onAddDesignerTask={handleAddDesignerTask}
                 onResolveDesignerTask={handleResolveDesignerTask}
+                onDeleteDesignerTask={handleDeleteDesignerTask}
                 onUploadAttachment={handleUploadAttachment}
                 onDownloadAttachment={handleDownloadAttachment}
                 onDeleteAttachment={handleDeleteAttachment}
@@ -1513,6 +1752,41 @@ export function App() {
               </button>
               <button
                 type="button"
+                onClick={() => setMainSection('reports')}
+                className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between transition-all ${
+                  mainSection === 'reports'
+                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/25 ring-1 ring-indigo-400/40'
+                    : 'text-slate-300 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <FileBarChart2 className="w-4 h-4 shrink-0" />
+                  Raporty
+                </span>
+              </button>
+              {canManageProjects && (
+                <button
+                  type="button"
+                  onClick={() => setMainSection('trash')}
+                  className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between transition-all ${
+                    mainSection === 'trash'
+                      ? 'bg-rose-600 text-white shadow-md shadow-rose-600/25 ring-1 ring-rose-400/40'
+                      : 'text-slate-300 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    Kosz
+                  </span>
+                  {trashedPlots.length > 0 && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-500/30 text-rose-100">
+                      {trashedPlots.length}
+                    </span>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
                 onClick={() => setMainSection('settings')}
                 className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-between transition-all ${
                   mainSection === 'settings'
@@ -1668,6 +1942,12 @@ export function App() {
               setMainSection('crm');
             }}
           />
+        ) : mainSection === 'trash' && canManageProjects ? (
+          <TrashView
+            plots={trashedPlots}
+            onRestore={handleRestorePlotFromTrash}
+            onPermanentDelete={handlePermanentDeleteFromTrash}
+          />
         ) : mainSection === 'stats' ? (
           <TeamStatsView
             projects={projects}
@@ -1675,6 +1955,18 @@ export function App() {
             trips={trips}
             slaThresholds={slaThresholds}
             roleLabels={settings.roleLabels}
+          />
+        ) : mainSection === 'reports' ? (
+          <ReportsView
+            projects={projects}
+            plots={plots}
+            trips={trips}
+            csvSeparator={settings.csvSeparator}
+            onOpenPlot={(projectId, plotId) => {
+              setActiveProjectId(projectId);
+              setSelectedPlotId(plotId);
+              setMainSection('crm');
+            }}
           />
         ) : mainSection === 'map' && activeProject ? (
           <PlotsMapView
@@ -1796,14 +2088,7 @@ export function App() {
             onExportAuditLogsCsv={async () => {
               try {
                 const blob = await api.auditLogs.exportCsvBlob();
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = url;
-                link.download = 'crm-zgody-audit-logs.csv';
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
-                URL.revokeObjectURL(url);
+                triggerBlobDownload(blob, 'crm-zgody-audit-logs.csv');
                 await refreshAll();
               } catch (err) {
                 showError(err, 'Nie udało się wyeksportować Audit Loga.');

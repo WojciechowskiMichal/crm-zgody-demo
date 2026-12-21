@@ -5,9 +5,11 @@ import {
   PlotStatus,
   Project,
 } from '../types/crm';
+import { fetchUldkParcel } from './uldk';
 
 export const ALL_PLOT_STATUSES: PlotStatus[] = [
-  'W trakcie',
+  'W biurze',
+  'W terenie',
   'Zgoda',
   'Zgoda Ustna',
   'Zgoda warunkowa',
@@ -169,10 +171,63 @@ export function isSafeHttpUrl(url: string): boolean {
   }
 }
 
+const googleMapsCentroidCache = new Map<string, [number, number] | null>();
+
 export function getGoogleMapsUrl(plot: Plot, project?: Project): string {
-  const query = `działka ${plot.number}, ${project?.precinct || ''}`;
+  const addressParts = [plot.address?.trim(), plot.locality?.trim()].filter(Boolean);
+  const query =
+    addressParts.length > 0
+      ? addressParts.join(', ')
+      : `działka ${plot.number}, ${project?.precinct || ''}`;
   const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
   return isSafeHttpUrl(url) ? url : 'https://www.google.com/maps';
+}
+
+export async function openPlotInGoogleMaps(
+  plot: Plot,
+  project?: Project
+): Promise<void> {
+  const fallbackUrl = getGoogleMapsUrl(plot, project);
+  const teryt = plot.teryt?.trim();
+
+  if (!teryt || teryt === '-') {
+    window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
+    return;
+  }
+
+  let cached = googleMapsCentroidCache.get(teryt);
+  if (cached !== undefined) {
+    const url = cached
+      ? `https://www.google.com/maps/search/?api=1&query=${cached[0]},${cached[1]}`
+      : fallbackUrl;
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
+
+  const popup = window.open('about:blank', '_blank');
+  if (popup) {
+    popup.opener = null;
+  }
+
+  try {
+    const parcel = await fetchUldkParcel(teryt);
+    const centroid = parcel?.centroid ?? null;
+    googleMapsCentroidCache.set(teryt, centroid);
+    const targetUrl = centroid
+      ? `https://www.google.com/maps/search/?api=1&query=${centroid[0]},${centroid[1]}`
+      : fallbackUrl;
+    if (popup && !popup.closed) {
+      popup.location.href = targetUrl;
+    } else {
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    }
+  } catch {
+    if (popup && !popup.closed) {
+      popup.location.href = fallbackUrl;
+    } else {
+      window.open(fallbackUrl, '_blank', 'noopener,noreferrer');
+    }
+  }
 }
 
 export function getGeoportalUrl(plot: Plot, project?: Project): string {
@@ -219,7 +274,11 @@ export function parseCSVPlots(
 
   if (lines.length < 2) return [];
 
-  const delimiter = lines[0].includes(';') ? ';' : ',';
+  const delimiter = lines[0].includes(';')
+    ? ';'
+    : lines[0].includes('\t')
+    ? '\t'
+    : ',';
   const dataLines = lines.slice(1);
 
   return dataLines.map((line, idx) => {
@@ -238,13 +297,13 @@ export function parseCSVPlots(
       teryt,
       importance,
       priority: 'NORMAL',
-      status: 'W trakcie',
+      status: 'W biurze',
       owners: [
         {
           name: ownerName,
           phone,
           share: '1/1',
-          status: 'W trakcie',
+          status: 'W biurze',
         },
       ],
     };
@@ -254,4 +313,18 @@ export function parseCSVPlots(
 export function formatShortDate(iso?: string | null): string {
   if (!iso) return '—';
   return iso.slice(0, 10);
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }, 15_000);
 }

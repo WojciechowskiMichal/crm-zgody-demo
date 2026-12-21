@@ -9,12 +9,26 @@ const isProd = nodeEnv === 'production';
 const rawAccessSecret = (process.env.JWT_ACCESS_SECRET || '').trim();
 const rawRefreshSecret = (process.env.JWT_REFRESH_SECRET || '').trim();
 
+const PLACEHOLDER_SECRET_FRAGMENTS = [
+  'change-in-production',
+  'your-secret',
+  'example',
+  'dev-access-secret',
+  'dev-refresh-secret',
+  'replace-with',
+];
+
+function isPlaceholderSecret(secret: string): boolean {
+  const lower = secret.toLowerCase();
+  return PLACEHOLDER_SECRET_FRAGMENTS.some((frag) => lower.includes(frag));
+}
+
 if (isProd) {
-  if (rawAccessSecret.length < 32) {
-    throw new Error('FATAL: JWT_ACCESS_SECRET musi mieć co najmniej 32 znaki w trybie production.');
+  if (rawAccessSecret.length < 32 || isPlaceholderSecret(rawAccessSecret)) {
+    throw new Error('FATAL: JWT_ACCESS_SECRET musi być bezpiecznym kluczem (>=32 znaki) w trybie production.');
   }
-  if (rawRefreshSecret.length < 32) {
-    throw new Error('FATAL: JWT_REFRESH_SECRET musi mieć co najmniej 32 znaki w trybie production.');
+  if (rawRefreshSecret.length < 32 || isPlaceholderSecret(rawRefreshSecret)) {
+    throw new Error('FATAL: JWT_REFRESH_SECRET musi być bezpiecznym kluczem (>=32 znaki) w trybie production.');
   }
 }
 
